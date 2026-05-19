@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Google Code Next | Spatial Studio: Final Demo</title>
+
+    <!-- 
+      ========================================================================
+      THE ENGINE ROOM (PRE-BUILT LIBRARIES)
+      Student Leads: Do not modify these. These libraries provide the 3D 
+      rendering (Three.js) and the AI Hand Tracking (MediaPipe).
+      ========================================================================
+    -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <style>
+        :root {
+            /* Google Brand Palette */
+            --google-blue: #4285F4;
+            --google-red: #EA4335;
+            --google-yellow: #FBBC04;
+            --google-green: #34A853;
+            --brand-dark: #0a0a0a;
+            --ui-glass: rgba(255, 255, 255, 0.05);
+            --ui-border: rgba(255, 255, 255, 0.1);
+        }
+
+        body { margin: 0; background-color: var(--brand-dark); overflow: hidden; font-family: 'Google Sans', 'Roboto', sans-serif; }
+        
+        /* The video feed acting as the LIVE BACKGROUND */
+        #webcam-monitor { 
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            width: 100vw; 
+            height: 100vh; 
+            object-fit: cover; 
+            z-index: 0; 
+            transform: scaleX(-1); 
+            display: none; 
+            opacity: 0; /* Starts hidden for Kendall's 2D intro */
+            filter: grayscale(100%);
+            transition: opacity 0.5s ease;
+        }
+
+        /* Cinematic Color Tint Overlay */
+        #tint-overlay {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            z-index: 1; pointer-events: none;
+            background: rgba(0,0,0,1); /* Starts pitch black */
+            transition: background 2.5s ease;
+        }
+
+        /* Subtle Film Grain for blending 3D and Video */
+        .film-grain {
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            pointer-events: none; z-index: 15; opacity: 0.25;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+            transition: opacity 1s ease;
+        }
+        
+        /* The Director's Teleprompter / HUD */
+        #hud-display {
+            position: absolute; top: 20px; right: 20px; width: 300px; padding: 24px;
+            background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(15px); border: 1px solid var(--ui-border);
+            border-radius: 12px; color: #fff; z-index: 1000; display: none; box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        }
+
+        .hud-label { font-size: 10px; color: #aaa; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 2px; font-weight: 700; }
+        .hud-value { font-size: 22px; font-weight: 500; margin-bottom: 20px; font-family: 'Google Sans', monospace; }
+        .cue-box { color: var(--google-yellow); font-size: 14px; border-left: 4px solid var(--google-yellow); padding: 12px; line-height: 1.5; background: rgba(251, 188, 4, 0.08); border-radius: 0 8px 8px 0; }
+
+        /* YOUTUBE PLAYER OVERLAY */
+        #yt-player-ui {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            background: linear-gradient(to top, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.7) 40%, rgba(0,0,0,0) 100%);
+            padding: 40px 24px 20px;
+            box-sizing: border-box;
+            z-index: 1001;
+            display: none;
+            font-family: 'Roboto', 'Arial', sans-serif;
+            pointer-events: none;
+            color: white;
+        }
+
+        .yt-progress-bar { width: 100%; height: 4px; background: rgba(255,255,255,0.2); position: relative; margin-bottom: 15px; }
+        .yt-progress-fill { height: 100%; background: #FF0000; width: 0%; position: relative; }
+        .yt-progress-fill::after { content: ''; position: absolute; right: -6px; top: -4px; width: 12px; height: 12px; background: #FF0000; border-radius: 50%; opacity: 1; }
+
+        .yt-controls { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .yt-left-controls, .yt-right-controls { display: flex; align-items: center; gap: 24px; }
+        .yt-icon { width: 24px; height: 24px; fill: white; }
+        .yt-time { font-size: 13px; font-weight: 500; margin-left: 5px; }
+        .yt-logo { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 18px; letter-spacing: -0.5px; }
+        .yt-logo-icon { fill: #FF0000; width: 28px; height: 20px; }
+
+        /* YouTube Metadata Details */
+        .yt-details { max-width: 800px; }
+        .yt-title { font-size: 22px; font-weight: 700; margin: 0 0 8px 0; letter-spacing: 0.5px; }
+        .yt-stats { font-size: 14px; color: #aaa; margin-bottom: 16px; font-weight: 500; }
+        .yt-channel-row { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+        .yt-avatar { width: 40px; height: 40px; border-radius: 50%; background: #fff; display: flex; justify-content: center; align-items: center; color: #000; font-weight: bold; font-size: 20px; }
+        .yt-channel-info { flex-grow: 1; }
+        .yt-channel-name { font-size: 16px; font-weight: 600; }
+        .yt-subs { font-size: 12px; color: #aaa; }
+        .yt-subscribe-btn { background: #fff; color: #0f0f0f; border-radius: 18px; padding: 10px 16px; font-weight: 600; font-size: 14px; letter-spacing: 0.5px; }
+        .yt-description-box { background: rgba(255,255,255,0.1); border-radius: 12px; padding: 14px; font-size: 14px; color: #ddd; line-height: 1.5; backdrop-filter: blur(10px); }
+
+        /* Full Screen Orange Flash Overlay */
+        #flash-overlay { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #FF6D00; opacity: 0; z-index: 20; pointer-events: none; }
+
+        /* The Launch Screen */
+        #permission-gate { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #0f0f0f; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 2000; transition: opacity 1.5s ease; }
+        .google-logo { display: flex; align-items: center; gap: 15px; margin-bottom: 40px; font-size: 32px; font-weight: 500; color: #fff;}
+        .google-letters span:nth-child(1) { color: var(--google-blue); }
+        .google-letters span:nth-child(2) { color: var(--google-red); }
+        .google-letters span:nth-child(3) { color: var(--google-yellow); }
+        .google-letters span:nth-child(4) { color: var(--google-blue); }
+        .google-letters span:nth-child(5) { color: var(--google-green); }
+        .google-letters span:nth-child(6) { color: var(--google-red); }
+        .sponsor-tag { font-size: 14px; font-weight: 400; color: #aaa; margin-top: 15px; display: flex; align-items: center; gap: 8px; }
+        button { background: var(--google-blue); color: white; border: none; padding: 18px 48px; font-size: 16px; font-weight: 600; cursor: pointer; border-radius: 8px; min-width: 260px; box-shadow: 0 6px 20px rgba(66, 133, 244, 0.3); transition: all 0.3s; letter-spacing: 1px;}
+        button:hover { transform: translateY(-2px); box-shadow: 0 8px 25px rgba(66, 133, 244, 0.5); }
+        .hidden { display: none !important; opacity: 0; }
+    </style>
+</head>
+
+<body>
+    <div class="film-grain" id="film-grain-overlay"></div>
+    <div id="flash-overlay"></div>
+    <div id="tint-overlay"></div>
+
+    <div id="permission-gate">
+        <div class="google-logo">
+            <div class="google-letters" style="font-size: 48px; font-weight: 600; letter-spacing: -2px;">
+                <span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span>
+            </div>
+            <span style="font-weight: 300; margin-left: 10px;">| Spatial Studio</span>
+        </div>
+        <button id="start-btn">Launch Showcase</button>
+        <div class="sponsor-tag">Live Broadcast Powered by Code Next</div>
+    </div>
+
+    <!-- Director's HUD Overlay -->
+    <div id="hud-display">
+        <div class="hud-label">Master Clock</div>
+        <div id="live-timer" class="hud-value">00:00.00</div>
+        <div class="hud-label">Creative Lead on Stage</div>
+        <div id="active-engineer" class="hud-value" style="color: var(--google-blue);">Initializing...</div>
+        <div class="hud-label">Choreography Target</div>
+        <div id="gesture-cue" class="cue-box">Wait for Launch</div>
+    </div>
+
+    <!-- The WebCam Background Feed -->
+    <video id="webcam-monitor" autoplay playsinline></video>
+
+    <!-- Enhanced YouTube UI Frame Overlay -->
+    <div id="yt-player-ui">
+        <div class="yt-progress-bar">
+            <div class="yt-progress-fill" id="yt-progress"></div>
+        </div>
+        <div class="yt-controls">
+            <div class="yt-left-controls">
+                <svg class="yt-icon" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                <svg class="yt-icon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+                <div class="yt-time"><span id="yt-current-time">0:00</span> / 2:58</div>
+            </div>
+            <div class="yt-right-controls">
+                <div class="yt-logo">
+                    <svg class="yt-logo-icon" viewBox="0 0 24 24"><path d="M21.58,7.19c-0.23-0.86-0.91-1.54-1.77-1.77C18.25,5,12,5,12,5s-6.25,0-7.81,0.42c-0.86,0.23-1.54,0.91-1.77,1.77 C2,8.75,2,12,2,12s0,3.25,0.42,4.81c0.23,0.86,0.91,1.54,1.77,1.77C5.75,19,12,19,12,19s6.25,0,7.81-0.42 c0.86-0.23,1.54-0.91,1.77-1.77C22,15.25,22,12,22,12S22,8.75,21.58,7.19z M10,15V9l5.2,3L10,15z"/></svg>
+                    YouTube
+                </div>
+                <svg class="yt-icon" viewBox="0 0 24 24"><path d="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.06-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.73,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.06,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.43-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.49-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/></svg>
+                <svg class="yt-icon" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+            </div>
+        </div>
+        
+        <div class="yt-details">
+            <h1 class="yt-title">Google Code Next - Spatial Choreography Demo</h1>
+            <div class="yt-stats">1.2M watching now &bull; Started streaming recently</div>
+            <div class="yt-channel-row">
+                <div class="yt-avatar">G</div>
+                <div class="yt-channel-info">
+                    <div class="yt-channel-name">Google Code Next</div>
+                    <div class="yt-subs">250K subscribers</div>
+                </div>
+                <div class="yt-subscribe-btn">Subscribe</div>
+            </div>
+            <div class="yt-description-box">
+                <b>♪ Song:</b> Spatial Symphony - The Code Next Ensemble<br><br>
+                Live stage performance blending AI hand-tracking with 3D spatial narratives. Watch as our student leads guide you through Earth Evolution, Defensive Measures, SZA Snow, Musical Flight, and the Golden Legacy Unification. 
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ========================================================================
+        // 1. SCENE SETUP (The Virtual Stage)
+        // ========================================================================
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); // Alpha true makes canvas transparent
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        
+        // Cinematic Tone Mapping for glowing aesthetics
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        
+        // Force the canvas to sit transparently over the webcam feed & tint overlay
+        renderer.domElement.style.position = 'absolute';
+        renderer.domElement.style.top = '0';
+        renderer.domElement.style.left = '0';
+        renderer.domElement.style.zIndex = '10';
+        renderer.domElement.style.pointerEvents = 'none'; 
+        document.body.appendChild(renderer.domElement);
+        
+        // Lighting
+        const mainLight = new THREE.PointLight(0xffffff, 200);
+        mainLight.position.set(5, 5, 5);
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+        const orangeGlow = new THREE.PointLight(0xFF6D00, 0, 20); // Used by Kendall
+        scene.add(mainLight, ambientLight, orangeGlow);
+
+        // ========================================================================
+        // 2. ASSET REGISTRY (Where we build the 3D objects for each student)
+        // ========================================================================
+        const assets = {
+            worldSphere: new THREE.Mesh(
+                new THREE.CircleGeometry(1.5, 32),
+                new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.1, roughness: 0.9, flatShading: true, side: THREE.DoubleSide })
+            ),
+            backGlow: new THREE.Mesh(new THREE.SphereGeometry(1.9, 32, 32), new THREE.MeshBasicMaterial({ color: 0xFF6D00, transparent: true, opacity: 0 })),
+            enemies: [], 
+            particles: [],
+            particleGroup: new THREE.Group(),
+            planeGroup: new THREE.Group(),
+            musicStaff: new THREE.Group(),
+            zefanaFlower: new THREE.Group(),
+            flowerStem: new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1), new THREE.MeshStandardMaterial({color: 0x34A853})),
+            petals: [],
+            sun: new THREE.Mesh(new THREE.SphereGeometry(1, 32, 32), new THREE.MeshBasicMaterial({ color: 0xFFD700 })),
+            flowerGarden: new THREE.Group(),
+            signatures: [], 
+            sigGroup: new THREE.Group(),
+            finaleGlobe: new THREE.Mesh(
+                new THREE.SphereGeometry(1.2, 32, 32), 
+                new THREE.MeshStandardMaterial({color: 0xFFD700, metalness: 0.7, roughness: 0.2, emissive: 0x553300})
+            )
+        };
+
+        const evolutionGeoms = [
+            new THREE.CircleGeometry(1.5, 32),
+            new THREE.TetrahedronGeometry(1.5, 0),
+            new THREE.OctahedronGeometry(1.5, 0),
+            new THREE.IcosahedronGeometry(1.5, 0),
+            new THREE.IcosahedronGeometry(1.5, 5)
+        ];
+
+        const planeBody = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.2, 0.3), new THREE.MeshStandardMaterial({color: 0xEA4335}));
+        const planeWings = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 1.2), new THREE.MeshStandardMaterial({color: 0xEA4335}));
+        assets.planeGroup.add(planeBody, planeWings);
+        
+        for(let i = -2; i <= 2; i++) {
+            const line = new THREE.Mesh(new THREE.PlaneGeometry(16, 0.02), new THREE.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0.5}));
+            line.position.y = i * 0.4 + 1.0;
+            line.userData.static = true; 
+            assets.musicStaff.add(line);
+        }
+
+        for (let i = 0; i < 500; i++) {
+            const p = new THREE.Mesh(new THREE.SphereGeometry(0.04), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true }));
+            p.userData = { 
+                velocity: new THREE.Vector3(), 
+                originalPos: new THREE.Vector3((Math.random()-0.5)*18, 10 + Math.random()*15, (Math.random()-0.5)*5 - 2),
+                fallSpeed: 0.02 + Math.random() * 0.03, 
+                waveOffset: Math.random() * Math.PI * 2, 
+                twinkleSpeed: 0.02 + Math.random() * 0.04
+            };
+            p.position.copy(p.userData.originalPos);
+            assets.particleGroup.add(p);
+            assets.particles.push(p);
+        }
+
+        assets.zefanaFlower.add(assets.flowerStem);
+        for (let i = 0; i < 7; i++) {
+            const petal = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.1, 0.5), new THREE.MeshStandardMaterial({color: 0xFF69B4}));
+            petal.userData = { rotationOffset: (i / 7) * Math.PI * 2 };
+            assets.petals.push(petal);
+            assets.zefanaFlower.add(petal);
+        }
+        
+        for (let i = 0; i < 7; i++) {
+            const f = new THREE.Group();
+            const s = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1), new THREE.MeshStandardMaterial({color: 0x34A853}));
+            f.add(s);
+            for (let j = 0; j < 6; j++) {
+                const p = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.4), new THREE.MeshStandardMaterial({color: 0xFF69B4}));
+                const angle = (j / 6) * Math.PI * 2;
+                p.position.set(Math.cos(angle)*0.2, 0.5, Math.sin(angle)*0.2);
+                p.rotation.set(0, -angle, 0.5);
+                f.add(p);
+            }
+            f.position.set((Math.random()-0.5)*12, -3, (Math.random()-0.5)*5);
+            f.userData = { bloomProgress: 0, targetY: -1.5 };
+            assets.flowerGarden.add(f);
+        }
+
+        scene.add(assets.worldSphere, assets.backGlow, assets.particleGroup, assets.planeGroup, assets.musicStaff, assets.zefanaFlower, assets.sun, assets.flowerGarden, assets.sigGroup, assets.finaleGlobe);
+        
+        Object.values(assets).forEach(a => { if (a && a.isObject3D) a.visible = false; });
+        assets.flowerStem.visible = true; 
+        camera.position.z = 5;
+
+        // ========================================================================
+        // 3. GLOBAL STATE & NARRATIVE VARIABLES 
+        // ========================================================================
+        let songTime = 0;      
+        let lastTime = 0;
+        let lastBeat = -1;     
+        let isDemoActive = false;
+        const BPM = 128;       
+        const MAX_TIME = 178;  
+
+        let evolutionStarted = false; 
+        let evolutionTimer = 0;
+        let currentStepIndex = 0;
+        let nateHasDescended = false; 
+        let nateIsArmed = false;      
+        let nateIsGold = false;       
+        let flowerDying = false;      
+        let zefanaSunActive = false;  
+        let releasedSigs = 0;         
+
+        const handStates = [
+            { wasFist: false, cooldown: 0, lastY: 0, handPos: new THREE.Vector3() }, 
+            { wasFist: false, cooldown: 0, lastY: 0, handPos: new THREE.Vector3() }
+        ];
+
+        function createSignature(num, startPos) {
+            const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 64;
+            const ctx = canvas.getContext('2d'); ctx.fillStyle = '#FFD700'; ctx.font = 'bold 42px Google Sans'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(num, 32, 32);
+            const texture = new THREE.CanvasTexture(canvas);
+            const group = new THREE.Group();
+            
+            const scribble = new THREE.Mesh(new THREE.TorusKnotGeometry(0.3, 0.05, 100, 16), new THREE.MeshStandardMaterial({ color: 0xFFD700, metalness: 0.9, roughness: 0.1 }));
+            const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+            const label = new THREE.Sprite(spriteMat); label.position.set(0.4, 0.4, 0); label.scale.set(0.7, 0.7, 1);
+            
+            group.add(scribble, label);
+            
+            const targetX = ((num-1) % 6 - 2.5) * 2.8; 
+            const targetY = (Math.floor((num-1) / 6) - 1.5) * 2.4;
+            group.position.copy(startPos); 
+            group.userData = { id: num, targetPos: new THREE.Vector3(targetX, targetY, -2.5), bounceOffset: Math.random() * Math.PI * 2 };
+            
+            assets.sigGroup.add(group); 
+            assets.signatures.push(group);
+        }
+
+        // ========================================================================
+        // 4. GESTURE MACHINE 
+        // ========================================================================
+        function evaluateGestures(landmarks, handIndex, totalHands) {
+            if (!isDemoActive) return;
+            const hand = landmarks;
+            const hState = handStates[handIndex];
+            if (!hState) return; // Prevent crashes if extra ghost hands are detected
+
+            const wrist = hand[0];
+            const indexUp = hand[8].y < hand[6].y;
+            const middleUp = hand[12].y < hand[10].y;
+            const ringUp = hand[16].y < hand[14].y;
+            
+            const isOpenHand = indexUp || middleUp; 
+            const isFist = !indexUp && !middleUp && !ringUp;
+            const isPeace = indexUp && middleUp && !ringUp;
+            const isThumbUp = hand[4].y < hand[3].y;
+            const isThumbDown = hand[4].y > hand[3].y;
+            
+            hState.handPos = getHandPos(hand);
+            const velocityY = wrist.y - hState.lastY;
+            hState.lastY = wrist.y;
+            
+            if(hState.cooldown > 0) hState.cooldown--;
+
+            // KENDALL
+            if (songTime < 25) {
+                if (handIndex === 0) assets.worldSphere.position.lerp(hState.handPos, 0.2);
+                if (totalHands > 1) evolutionStarted = true; 
+            }
+            // AALIYAH 
+            else if (songTime >= 25 && songTime < 52) {
+                if (isPeace) {
+                    assets.enemies.forEach(e => { if (e && !e.userData.ejected) { e.userData.ejected = true; e.userData.ejectDir = e.position.x > 0 ? 1 : -1; } });
+                }
+            }
+            // NATE 
+            else if (songTime >= 52 && songTime < 80) {
+                if (totalHands > 0) nateHasDescended = true;
+                if (isFist) { nateIsArmed = true; } 
+                else if (isOpenHand && nateIsArmed && songTime >= 65) { nateIsGold = true; }
+            }
+            // JILLIAN 
+            else if (songTime >= 80 && songTime < 105) {
+                assets.planeGroup.position.y += (hState.handPos.y - assets.planeGroup.position.y) * 0.12;
+            }
+            // ZEFANA
+            else if (songTime >= 105 && songTime < 120) {
+                if (handIndex === 0) assets.zefanaFlower.position.lerp(hState.handPos, 0.25);
+                
+                if (isThumbDown) flowerDying = true;
+                else if (isThumbUp) flowerDying = false;
+                
+                if (isOpenHand && songTime >= 112) { 
+                    zefanaSunActive = true; 
+                    flowerDying = true;
+                    assets.sun.position.lerp(hState.handPos, 0.12); 
+                }
+            }
+            // ONNIS
+            else if (songTime >= 120 && songTime < 174) {
+                const isFlick = velocityY < -0.05 && hState.cooldown === 0;
+                if ((hState.wasFist && isOpenHand && hState.cooldown === 0 || isFlick) && releasedSigs < 23) {
+                    releasedSigs++; 
+                    createSignature(releasedSigs, hState.handPos); 
+                    hState.cooldown = 15; 
+                }
+            }
+            
+            hState.wasFist = isFist;
+        }
+
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+        hands.onResults(res => { if (res.multiHandLandmarks) res.multiHandLandmarks.forEach((l, i) => evaluateGestures(l, i, res.multiHandLandmarks.length)); });
+
+        // Bind WebCam to MediaPipe safely
+        const video = document.getElementById('webcam-monitor');
+        document.getElementById('start-btn').addEventListener('click', () => {
+            try {
+                const cam = new Camera(video, { onFrame: async () => { await hands.send({ image: video }); }, width: 1280, height: 720 });
+                cam.start().then(() => { 
+                    try {
+                        document.getElementById('permission-gate')?.classList.add('hidden'); 
+                        
+                        const hud = document.getElementById('hud-display');
+                        if(hud) hud.style.display = 'block'; 
+                        
+                        const ytPlayer = document.getElementById('yt-player-ui');
+                        if(ytPlayer) ytPlayer.style.display = 'block';
+                        
+                        const webcamFeed = document.getElementById('webcam-monitor');
+                        if(webcamFeed) webcamFeed.style.display = 'block';
+
+                        // ONLY set demo to active once ALL setup completes safely
+                        lastTime = performance.now();
+                        isDemoActive = true; 
+                    } catch(e) {
+                        console.error("DOM Update Failed:", e);
+                    }
+                }).catch(e => {
+                    const eng = document.getElementById('active-engineer');
+                    if(eng) eng.innerText = "Camera Permission Denied.";
+                });
+            } catch(err) {
+                const eng = document.getElementById('active-engineer');
+                if(eng) eng.innerText = "Camera Initialization Failed.";
+            }
+        });
+
+        // ========================================================================
+        // 5. MASTER RENDER CLOCK (Completely bulletproofed)
+        // ========================================================================
+        const tintOverlay = document.getElementById('tint-overlay');
+        const webcamStream = document.getElementById('webcam-monitor');
+        const flashOverlay = document.getElementById('flash-overlay');
+        const filmGrainOverlay = document.getElementById('film-grain-overlay');
+
+        function animate() {
+            // Always request next frame immediately so a crash doesn't kill the loop
+            requestAnimationFrame(animate);
+            if (!isDemoActive) return;
+
+            try {
+                const now = performance.now(); 
+                const delta = (now - lastTime) / 1000;
+                songTime += delta; 
+                lastTime = now;
+
+                // --------------------------------------------------
+                // VISIBILITY CONTROLLER
+                // --------------------------------------------------
+                assets.worldSphere.visible = songTime < 25;
+                assets.backGlow.visible = songTime < 25;
+                assets.enemies.forEach(e => { if(e) e.visible = (songTime >= 25 && songTime < 52); });
+                assets.particleGroup.visible = (songTime >= 52 && songTime < 80);
+                assets.planeGroup.visible = (songTime >= 80 && songTime < 105);
+                assets.musicStaff.visible = (songTime >= 80 && songTime < 105);
+                assets.zefanaFlower.visible = (songTime >= 105 && songTime < 120);
+                
+                if (songTime < 105 || songTime >= 178) {
+                    assets.sun.visible = false;
+                    assets.flowerGarden.visible = false;
+                } else {
+                    assets.flowerGarden.visible = zefanaSunActive;
+                    assets.sun.visible = zefanaSunActive;
+                }
+
+                assets.sigGroup.visible = (songTime >= 120);
+                assets.finaleGlobe.visible = false; 
+
+                // --------------------------------------------------
+                // COLOR TINTING & TEXTURE CONTROLLER 
+                // --------------------------------------------------
+                if (tintOverlay) {
+                    if (songTime < 25 && !evolutionStarted) {
+                        tintOverlay.style.background = 'rgba(0,0,0,1)'; 
+                    } else if (songTime < 25 && evolutionStarted) {
+                        tintOverlay.style.background = 'rgba(0,0,0,0)'; 
+                    } else if (songTime >= 25 && songTime < 52) {
+                        tintOverlay.style.background = 'rgba(30, 0, 50, 0.4)'; 
+                    } else if (songTime >= 52 && songTime < 80) {
+                        tintOverlay.style.background = 'rgba(255, 180, 0, 0.15)'; 
+                    } else if (songTime >= 80 && songTime < 105) {
+                        tintOverlay.style.background = 'rgba(0, 150, 255, 0.15)'; 
+                    } else if (songTime >= 105 && songTime < 120) {
+                        tintOverlay.style.background = 'rgba(50, 220, 100, 0.15)'; 
+                    } else if (songTime >= 120) {
+                        tintOverlay.style.background = 'rgba(255, 150, 0, 0.2)'; 
+                    }
+                }
+
+                // Film Grain specific to Kendall's section
+                if (filmGrainOverlay) {
+                    if (songTime < 25) {
+                        filmGrainOverlay.style.opacity = '0.25';
+                    } else {
+                        filmGrainOverlay.style.opacity = '0';
+                    }
+                }
+
+                // --------------------------------------------------
+                // ANIMATION & PHYSICS ROUTING
+                // --------------------------------------------------
+
+                if (songTime < 25) {
+                    if (evolutionStarted) {
+                        assets.backGlow.visible = true;
+                        evolutionTimer += delta;
+                        
+                        const morphRatio = Math.min(1, evolutionTimer / 12.8);
+                        
+                        if (webcamStream) {
+                            webcamStream.style.opacity = morphRatio;
+                            webcamStream.style.filter = `grayscale(${Math.max(0, 100 - (morphRatio * 100))}%)`;
+                        }
+
+                        const targetStep = Math.min(4, Math.floor(evolutionTimer / 3.2) + 1);
+                        if (targetStep !== currentStepIndex) {
+                            currentStepIndex = targetStep;
+                            assets.worldSphere.geometry.dispose();
+                            assets.worldSphere.geometry = evolutionGeoms[currentStepIndex];
+                        }
+                        
+                        if (currentStepIndex < 4) {
+                            orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 500, 0.05);
+                            assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.6, 0.05);
+                        } else {
+                            orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 100, 0.02);
+                            assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.2, 0.02);
+                        }
+                        assets.backGlow.position.copy(assets.worldSphere.position);
+                        assets.backGlow.position.z = assets.worldSphere.position.z - 0.8;
+                        assets.worldSphere.scale.z = THREE.MathUtils.lerp(assets.worldSphere.scale.z, 1.0, 0.03);
+                        
+                        if (currentStepIndex === 4) {
+                            assets.worldSphere.material.color.lerp(new THREE.Color(0x4285F4).lerp(new THREE.Color(0x34A853), 0.3), 0.03);
+                        }
+                    } else {
+                        currentStepIndex = 0; 
+                        assets.worldSphere.scale.z = 0.01; 
+                        orangeGlow.intensity = 0; 
+                        assets.backGlow.material.opacity = 0; 
+                        if(assets.worldSphere.material.color) assets.worldSphere.material.color.setHex(0xffffff); 
+                        
+                        if (webcamStream) {
+                            webcamStream.style.opacity = 0;
+                            webcamStream.style.filter = `grayscale(100%)`;
+                        }
+                    }
+                }
+
+                if (flashOverlay) {
+                    if (songTime >= 22.5 && songTime < 25) { 
+                        flashOverlay.style.opacity = Math.min(1, (songTime - 22.5) / 2.5);
+                        assets.backGlow.scale.setScalar(THREE.MathUtils.lerp(assets.backGlow.scale.x, 2.5, 0.05));
+                    }
+                    else if (songTime >= 25 && songTime < 27) {
+                        flashOverlay.style.opacity = Math.max(0, 1 - (songTime - 25) / 2);
+                    } else {
+                        flashOverlay.style.opacity = 0;
+                    }
+                }
+
+                if (songTime >= 25 && songTime < 52) {
+                    if (Math.floor(songTime * (BPM / 60)) !== lastBeat && songTime < 50) {
+                        const e = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({color: 0xff0000, emissive: 0xff0000}));
+                        e.position.set((Math.random()-0.5)*14, (Math.random()-0.5)*9, -12);
+                        e.userData = { ejected: false, ejectDir: 0 }; 
+                        scene.add(e); 
+                        assets.enemies.push(e); 
+                        lastBeat = Math.floor(songTime * (BPM / 60));
+                    }
+                    assets.enemies.forEach((e) => { 
+                        if(!e) return;
+                        if (e.userData.ejected) { e.position.x += e.userData.ejectDir * 0.9; e.position.z -= 0.5; } 
+                        else { e.position.z += 0.18; } 
+                    });
+                }
+
+                if (songTime >= 52 && songTime < 80) {
+                    if (nateHasDescended) {
+                        assets.particles.forEach(p => { 
+                            if(!p) return;
+                            if (!nateIsGold) { 
+                                if (nateIsArmed && handStates[0]) {
+                                    p.position.lerp(handStates[0].handPos, 0.08); 
+                                } else {
+                                    p.position.y -= p.userData.fallSpeed; 
+                                    p.position.x += Math.sin(songTime * 0.5 + p.userData.waveOffset) * 0.01;
+                                    if (p.position.y < -5) p.position.y = 15; 
+                                }
+                                p.material.opacity = 0.5 + Math.sin(songTime * p.userData.twinkleSpeed * 10) * 0.5; 
+                            } else {
+                                if(p.material.color) p.material.color.setHex(0xFFD700); 
+                                p.userData.velocity.set(Math.sin(songTime * 1.2 + p.userData.waveOffset) * 0.08, Math.cos(songTime * 1.2 + p.userData.waveOffset) * 0.08, (Math.random()-0.5) * 0.04);
+                                p.position.add(p.userData.velocity);
+                            }
+                        });
+                    }
+                }
+
+                if (songTime >= 80 && songTime < 105) { 
+                    assets.planeGroup.position.x = -7 + 14 * ((songTime - 80) / 25); 
+                    assets.planeGroup.rotation.y = Math.PI / 2; 
+                }
+
+                if (songTime >= 105 && songTime < 120) {
+                    if (flowerDying) {
+                        assets.flowerStem.scale.y = THREE.MathUtils.lerp(assets.flowerStem.scale.y, 0.01, 0.1);
+                        assets.petals.forEach(p => {
+                            if(!p) return;
+                            const targetY = -3 - assets.zefanaFlower.position.y;
+                            p.position.y = THREE.MathUtils.lerp(p.position.y, targetY, 0.08);
+                            p.rotation.x += 0.05;
+                            if(p.material.color) p.material.color.lerp(new THREE.Color(0xaa5588), 0.02); 
+                        });
+                    } else {
+                        assets.flowerStem.scale.y = THREE.MathUtils.lerp(assets.flowerStem.scale.y, 1.0, 0.1);
+                        assets.petals.forEach(p => {
+                            if(!p) return;
+                            p.position.y = THREE.MathUtils.lerp(p.position.y, 0.45, 0.1);
+                            p.rotation.set(0, -p.userData.rotationOffset, 0.5);
+                            if(p.material.color) p.material.color.lerp(new THREE.Color(0xFF69B4), 0.05);
+                        });
+                    }
+                    
+                    if (zefanaSunActive) {
+                        assets.zefanaFlower.position.y = THREE.MathUtils.lerp(assets.zefanaFlower.position.y, -5, 0.02);
+                    }
+                }
+
+                if (zefanaSunActive && songTime < 178) {
+                    assets.flowerGarden.children.forEach(flower => { 
+                        if(!flower) return;
+                        flower.userData.bloomProgress = Math.min(1, flower.userData.bloomProgress + 0.025); 
+                        flower.scale.setScalar(flower.userData.bloomProgress); 
+                        flower.position.y = THREE.MathUtils.lerp(-3, flower.userData.targetY, flower.userData.bloomProgress); 
+                    });
+                }
+
+                if (songTime >= 120) {
+                    if (songTime < 174) {
+                        assets.signatures.forEach(sig => { 
+                            if(!sig) return;
+                            sig.position.lerp(sig.userData.targetPos, 0.08); 
+                            if (releasedSigs >= 23) sig.position.y += Math.sin(songTime * 4 + sig.userData.bounceOffset) * 0.015; 
+                        });
+                    } else {
+                        let mergedCount = 0;
+                        const activeHandState = handStates.find(h => h.wasFist);
+                        
+                        assets.signatures.forEach(sig => {
+                            if(!sig) return;
+                            if (activeHandState && sig.visible) {
+                                sig.position.lerp(activeHandState.handPos, 0.15);
+                                if (sig.position.distanceTo(activeHandState.handPos) < 0.6) sig.visible = false;
+                            }
+                            if (!sig.visible) mergedCount++;
+                            else sig.position.y += Math.sin(songTime + sig.userData.id) * 0.005;
+                        });
+
+                        if (mergedCount > 0) {
+                            assets.finaleGlobe.visible = true;
+                            if (activeHandState) assets.finaleGlobe.position.lerp(activeHandState.handPos, 0.2);
+                            const targetScale = mergedCount / 23;
+                            assets.finaleGlobe.scale.setScalar(THREE.MathUtils.lerp(assets.finaleGlobe.scale.x, Math.max(0.01, targetScale), 0.1));
+                            assets.finaleGlobe.rotation.y += 0.02;
+                        }
+                    }
+                }
+
+                // --------------------------------------------------
+                // UI TELEPROMPTER & YOUTUBE UPDATES
+                // --------------------------------------------------
+                let nextEng = "Initializing...";
+                let nextCue = "Wait for Launch";
+                let nextHint = "System Ready";
+
+                if (songTime < 25) { 
+                    nextEng = "Kendall"; 
+                    nextCue = evolutionStarted ? "EVOLVING..." : "PLACE SECOND HAND TO TRIGGER."; 
+                    nextHint = "S1: Kendall - Earth Evolution"; 
+                }
+                else if (songTime < 52) { 
+                    nextEng = "Aaliyah"; 
+                    nextCue = "PEACE SIGN: Blast Monsters."; 
+                    nextHint = "S2: Aaliyah - Defense"; 
+                }
+                else if (songTime < 80) { 
+                    nextEng = "Nate"; 
+                    nextCue = nateIsGold ? "RELEASED!" : (nateHasDescended ? "CATCH SNOW in FIST then RELEASE (after 1:05)." : "DESCEND HAND into view."); 
+                    nextHint = "S3: Nate - Inclusion"; 
+                }
+                else if (songTime < 105) { 
+                    nextEng = "Jillian"; 
+                    nextCue = "INDEX FINGER: Pilot Altitude."; 
+                    nextHint = "S4: Jillian - Music Stanza"; 
+                }
+                else if (songTime < 120) { 
+                    nextEng = "Zefana"; 
+                    nextCue = "THUMB DOWN: Wither. SWEEP UP: Garden Bloom."; 
+                    nextHint = "S5: Zefana - Garden Bloom"; 
+                }
+                else if (songTime < 174) { 
+                    nextEng = "Onnis"; 
+                    nextCue = `RELEASE signatures (${releasedSigs}/23).`; 
+                    nextHint = "S6: Onnis - Student Legacy"; 
+                }
+                else { 
+                    nextEng = "Director"; 
+                    nextCue = "CLOSE FIST: Merge into Global Legacy."; 
+                    nextHint = "Finale: Unification"; 
+                }
+
+                const eng = document.getElementById('active-engineer');
+                const cue = document.getElementById('gesture-cue');
+                const hint = document.getElementById('gesture-hint');
+
+                if (eng) eng.innerText = nextEng;
+                if (cue) cue.innerText = nextCue;
+                if (hint) hint.innerText = nextHint;
+
+                const dTime = Math.min(songTime, MAX_TIME);
+                const m = Math.floor(dTime / 60);
+                const s = Math.floor(dTime % 60).toString().padStart(2, '0');
+                
+                const liveTimer = document.getElementById('live-timer');
+                if(liveTimer) liveTimer.innerText = `0${m}:${s}.00`;
+                
+                const ytTime = document.getElementById('yt-current-time');
+                if(ytTime) ytTime.innerText = `${m}:${s}`;
+                
+                const ytProg = document.getElementById('yt-progress');
+                if(ytProg) ytProg.style.width = `${(dTime / MAX_TIME) * 100}%`;
+                
+                // Global Rotations
+                scene.traverse(c => {
+                    if (c && c.visible && c.isMesh && !c.userData.static && c.geometry && c.geometry.type !== 'CircleGeometry') {
+                        c.rotation.y += 0.012;
+                        if (c.material && c.material.emissive && songTime > 50) {
+                            c.material.emissiveIntensity = 0.5 + Math.sin(songTime * 4) * 0.5;
+                        }
+                    }
+                });
+                
+                renderer.render(scene, camera);
+                
+            } catch (err) {
+                // FALLBACK SAFETY NET: If the loop crashes, print the error directly to the teleprompter!
+                const eng = document.getElementById('active-engineer');
+                const hint = document.getElementById('gesture-hint');
+                if (eng) eng.innerText = "ERROR: " + err.message;
+                if (hint) hint.innerText = "Please refresh the page.";
+                console.error("Animation Error:", err);
+            }
+        }
+        
+        // Start the engine
+        animate();
+        
+        function getHandPos(h) { return new THREE.Vector3((0.5 - h[9].x) * 11, (0.5 - h[9].y) * 7 + 1, 0); }
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    </script>
+</body>
+</html>
