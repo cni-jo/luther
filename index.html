@@ -136,6 +136,7 @@
     <div class="film-grain" id="film-grain-overlay"></div>
     <div id="flash-overlay"></div>
     <div id="tint-overlay"></div>
+    <canvas id="trail-canvas" style="position:fixed;top:0;left:0;pointer-events:none;z-index:20;opacity:0;transition:opacity 0.3s;"></canvas>
 
     <div id="permission-gate">
         <div class="google-logo">
@@ -202,6 +203,12 @@
 
     <script>
         // ========================================================================
+        // 0. AUDIO
+        // ========================================================================
+        const audio = new Audio('./assets/luther.mp3');
+        audio.preload = 'auto';
+
+        // ========================================================================
         // 1. SCENE SETUP (The Virtual Stage)
         // ========================================================================
         const scene = new THREE.Scene();
@@ -232,6 +239,48 @@
         // ========================================================================
         // 2. ASSET REGISTRY (Where we build the 3D objects for each student)
         // ========================================================================
+
+        // ── Zefana / bloom_and_wither helpers ────────────────────────────────
+        const FLOWER_COUNT = 40;
+        const SWAY_SPEED   = 1.0;
+        const PETAL_COLORS = ['#EA4335','#4285F4','#ff69b4','#9C27B0','#FF5722','#E91E63','#00BCD4','#FF9800'];
+
+        // Evenly spaced x positions shuffled so flowers fill the garden without clustering
+        const zefanaXPositions = Array.from({ length: FLOWER_COUNT }, (_, i) =>
+            -7 + i * (14 / FLOWER_COUNT) + (Math.random() - 0.5) * (14 / FLOWER_COUNT) * 0.75
+        );
+        for (let i = zefanaXPositions.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [zefanaXPositions[i], zefanaXPositions[j]] = [zefanaXPositions[j], zefanaXPositions[i]];
+        }
+
+        function lerp(a, b, t) { return a + (b - a) * t; }
+
+        function createFlowerTexture(petalColor) {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            const cx = 128, cy = 128;
+            for (let i = 0; i < 6; i++) {
+                const angle = (i / 6) * Math.PI * 2;
+                ctx.save();
+                ctx.translate(cx + Math.cos(angle) * 52, cy + Math.sin(angle) * 52);
+                ctx.rotate(angle);
+                ctx.beginPath();
+                ctx.ellipse(0, 0, 30, 16, 0, 0, Math.PI * 2);
+                ctx.fillStyle = petalColor;
+                ctx.fill();
+                ctx.restore();
+            }
+            ctx.beginPath(); ctx.arc(cx, cy, 30, 0, Math.PI * 2); ctx.fillStyle = '#FBBC04'; ctx.fill();
+            ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fillStyle = '#C8960C'; ctx.fill();
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function easeOutElastic(t) {
+            if (t === 0 || t === 1) return t;
+            return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * (2 * Math.PI) / 3) + 1;
+        }
         const assets = {
             worldSphere: new THREE.Mesh(
                 new THREE.CircleGeometry(1.5, 32),
@@ -243,13 +292,16 @@
             particleGroup: new THREE.Group(),
             planeGroup: new THREE.Group(),
             musicStaff: new THREE.Group(),
-            zefanaFlower: new THREE.Group(),
-            flowerStem: new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1), new THREE.MeshStandardMaterial({color: 0x34A853})),
-            petals: [],
-            sun: new THREE.Mesh(new THREE.SphereGeometry(1, 32, 32), new THREE.MeshBasicMaterial({ color: 0xFFD700 })),
-            flowerGarden: new THREE.Group(),
-            signatures: [], 
+            zefanaFlowerGroup: new THREE.Group(),
+            zefanaFlowers: [],
+            zefanaFlowerData: [],
+            zefanaSunGroup: new THREE.Group(),
+            signatures: [],
             sigGroup: new THREE.Group(),
+            // Onnis (time_flies) — built and torn down dynamically in onSectionEnter(5)
+            onnisMoon: null, onnisStars: null, onnisSunGroup: null,
+            onnisCalPlane: null, onnisCalCanvas: null, onnisCalTexture: null,
+            onnisCalMat: null, onnisMoonLight: null,
             finaleGlobe: new THREE.Mesh(
                 new THREE.SphereGeometry(1.2, 32, 32), 
                 new THREE.MeshStandardMaterial({color: 0xFFD700, metalness: 0.7, roughness: 0.2, emissive: 0x553300})
@@ -289,34 +341,55 @@
             assets.particles.push(p);
         }
 
-        assets.zefanaFlower.add(assets.flowerStem);
-        for (let i = 0; i < 7; i++) {
-            const petal = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.1, 0.5), new THREE.MeshStandardMaterial({color: 0xFF69B4}));
-            petal.userData = { rotationOffset: (i / 7) * Math.PI * 2 };
-            assets.petals.push(petal);
-            assets.zefanaFlower.add(petal);
-        }
-        
-        for (let i = 0; i < 7; i++) {
-            const f = new THREE.Group();
-            const s = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1), new THREE.MeshStandardMaterial({color: 0x34A853}));
-            f.add(s);
-            for (let j = 0; j < 6; j++) {
-                const p = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.4), new THREE.MeshStandardMaterial({color: 0xFF69B4}));
-                const angle = (j / 6) * Math.PI * 2;
-                p.position.set(Math.cos(angle)*0.2, 0.5, Math.sin(angle)*0.2);
-                p.rotation.set(0, -angle, 0.5);
-                f.add(p);
-            }
-            f.position.set((Math.random()-0.5)*12, -3, (Math.random()-0.5)*5);
-            f.userData = { bloomProgress: 0, targetY: -1.5 };
-            assets.flowerGarden.add(f);
+        // Build 40 flowers for Zefana's section — pre-built, scaled to 0 until section starts
+        for (let i = 0; i < FLOWER_COUNT; i++) {
+            const x = zefanaXPositions[i];
+            const z = -3 + Math.random() * 4;
+            const groundY = -2.6 - Math.abs(z) * 0.12;
+            const stemHeight = 1.0 + Math.random() * 1.3;
+            const group = new THREE.Group();
+            const stemMat = new THREE.MeshBasicMaterial({ color: 0x34A853 });
+            const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.05, stemHeight, 8), stemMat);
+            stem.position.y = stemHeight / 2;
+            group.add(stem);
+            const color = PETAL_COLORS[i % PETAL_COLORS.length];
+            const spriteMat = new THREE.SpriteMaterial({ map: createFlowerTexture(color), transparent: true, depthWrite: false, alphaTest: 0.1 });
+            const sprite = new THREE.Sprite(spriteMat);
+            const headSize = 0.45 + Math.random() * 0.45;
+            sprite.scale.set(headSize, headSize, 1);
+            sprite.position.y = stemHeight + headSize * 0.4;
+            group.add(sprite);
+            group.position.set(x, groundY - 5, z);
+            group.scale.set(0.001, 0.001, 0.001);
+            assets.zefanaFlowerData.push({
+                targetY: groundY, startY: groundY - 5, groundY,
+                swayOffset: Math.random() * Math.PI * 2,
+                swayAmplitude: 0.10 + Math.random() * 0.22,
+                baseScale: 0.7 + Math.random() * 0.6,
+                growProgress: 0, isGrowing: false, spawned: false,
+                isWithering: false, witherProgress: 0, witherTimer: 0,
+                witherDelay: Math.random() * 0.3,
+                witherSpeed: 0.012 + Math.random() * 0.008,
+                isReviving: false, reviveProgress: 0, isDead: false,
+                isSway: false, petalColor: color, stemMat, spriteMat,
+            });
+            assets.zefanaFlowers.push(group);
+            assets.zefanaFlowerGroup.add(group);
         }
 
-        scene.add(assets.worldSphere, assets.backGlow, assets.particleGroup, assets.planeGroup, assets.musicStaff, assets.zefanaFlower, assets.sun, assets.flowerGarden, assets.sigGroup, assets.finaleGlobe);
-        
+        // Sun group — 3 concentric spheres (core / glow / halo) drawn before flowers
+        const zefanaSunCoreMat  = new THREE.MeshBasicMaterial({ color: 0xFBBC04, depthWrite: false });
+        const zefanaSunGlowMat  = new THREE.MeshBasicMaterial({ color: 0xFF6600, transparent: true, opacity: 0.18, depthWrite: false });
+        const zefanaSunOuterMat = new THREE.MeshBasicMaterial({ color: 0xFFAA00, transparent: true, opacity: 0.07, depthWrite: false });
+        assets.zefanaSunGroup.add(new THREE.Mesh(new THREE.SphereGeometry(1.1, 32, 32), zefanaSunCoreMat));
+        assets.zefanaSunGroup.add(new THREE.Mesh(new THREE.SphereGeometry(2.1, 32, 32), zefanaSunGlowMat));
+        assets.zefanaSunGroup.add(new THREE.Mesh(new THREE.SphereGeometry(3.2, 32, 32), zefanaSunOuterMat));
+        assets.zefanaSunGroup.renderOrder = -1;
+        assets.zefanaSunGroup.position.set(0, -7, -5);
+
+        scene.add(assets.worldSphere, assets.backGlow, assets.particleGroup, assets.planeGroup, assets.musicStaff, assets.zefanaFlowerGroup, assets.zefanaSunGroup, assets.sigGroup, assets.finaleGlobe);
+
         Object.values(assets).forEach(a => { if (a && a.isObject3D) a.visible = false; });
-        assets.flowerStem.visible = true; 
         camera.position.z = 5;
 
         // ========================================================================
@@ -326,6 +399,7 @@
         let lastTime = 0;
         let lastBeat = -1;     
         let isDemoActive = false;
+        let isPaused = false;
         const BPM = 128;       
         const MAX_TIME = 178;  
 
@@ -335,14 +409,275 @@
         let nateHasDescended = false; 
         let nateIsArmed = false;      
         let nateIsGold = false;       
-        let flowerDying = false;      
-        let zefanaSunActive = false;  
-        let releasedSigs = 0;         
+        let releasedSigs = 0;
+
+        // Zefana sub-state (bloom_and_wither section)
+        const ZEFANA_SPAWN_INTERVAL = 0.05;
+        const ZEFANA_GROW_SPEED     = 0.038;
+        const ZEFANA_SUN_COUNTDOWN  = 8;
+        let zefanaState           = 'GROWING';
+        let zefanaFlowersSpawned  = 0;
+        let zefanaSpawnTimer      = 0;
+        let zefanaSunCountdown    = ZEFANA_SUN_COUNTDOWN;
+        let zefanaSunFullyRisen   = false;
+        let zefanaSunRiseT        = 0;
+        let zefanaWitherDripTimer      = 0.2;
+        let zefanaWitherGestureActive  = false;
+        let zefanaSunFadeOpacity       = 1.0;
+
+        // ── Onnis (time_flies) sub-state ──────────────────────────────────────
+        let onnisAppState        = 'IDLE';   // 'IDLE'|'POINTING'|'DRAWING'|'ANIMATING'
+        let onnisAnimTime        = 0;        // ticks at 2× real speed once triggered
+        let onnisIdleTimer       = 0;        // auto-fires at ONNIS_AUTO_TRIGGER seconds
+        const ONNIS_HOLD_REQUIRED         = 0.6;
+        const ONNIS_BEAM_THRESHOLD_FACTOR = 0.55;
+        const ONNIS_AUTO_TRIGGER          = 15;
+
+        // Calendar flip state (scale.x 1→0→1 per flip; looks identical to Y-rotation)
+        let onnisCurrentMonth  = 8;      // 8 = September (0-indexed); advances each flip
+        let onnisCalState      = 'WAIT'; // 'WAIT' | 'FLIP' | 'DONE'
+        let onnisCalWaitTimer  = 0;      // real-seconds pause after fade-in completes
+        let onnisCalFlipIdx    = 0;      // which flip we're on (0–7, Sep→Oct→…→May)
+        let onnisCalFlipProg   = 0;      // progress within current flip (0→1)
+        let onnisCalDoneAt     = -1;     // animTime when all flips finished
+
+        // T_ timing constants (all in animTime units — animTime runs at 2× real speed)
+        const onnisT_INTRO = 2.0;
+        let onnisT_CAL_APPEAR   = 0;
+        let onnisT_FLIP_START   = 9999;
+        let onnisT_CIRCLE_START = 9999, onnisT_ZOOM_START = 9999, onnisT_DONE = 9999;
+
+        // Pre-computed flip durations (animTime units): 3.8 → 2.85 → … → 0.6 (floor) — ~14 aT total ≈ 7 real sec
+        const onnisFlipDurations = Array.from({length: 8}, (_, i) => Math.max(3.8 * Math.pow(0.75, i), 0.6));
+        const onnisTotalFlipTime = onnisFlipDurations.reduce((a, b) => a + b, 0);
+        let onnisArcSchedule = [];
+
+        // Sky dayness (0=night, 1=full day)
+        let onnisDayness = 0;
+
+        // Background tint (0→0.93 on enter, back to 0 after T_DONE)
+        let onnisTintOpacity = 0;  // 0→0.93 on section 5 enter, held through Finale, fades at song end
+
+        // Beam trail state
+        let onnisTrailPoints    = [];
+        let onnisTrailStart     = null;
+        let onnisTotalTrailDist = 0;
+        let onnisPointHoldTimer = 0;
+        let onnisSmoothedX      = 0;
+        let onnisSmoothedY      = 0;
 
         const handStates = [
-            { wasFist: false, cooldown: 0, lastY: 0, handPos: new THREE.Vector3() }, 
+            { wasFist: false, cooldown: 0, lastY: 0, handPos: new THREE.Vector3() },
             { wasFist: false, cooldown: 0, lastY: 0, handPos: new THREE.Vector3() }
         ];
+
+        // Section registry: each student's time window, tint color, and HUD metadata
+        const SECTIONS = [
+            { index: 0, engineer: 'Kendall',  start: 0,   end: 25,  hint: 'S1: Kendall - Earth Evolution', tint: null,                      filmGrain: true  },
+            { index: 1, engineer: 'Aaliyah',  start: 25,  end: 52,  hint: 'S2: Aaliyah - Defense',         tint: 'rgba(30, 0, 50, 0.4)',     filmGrain: false },
+            { index: 2, engineer: 'Nate',     start: 52,  end: 80,  hint: 'S3: Nate - Inclusion',          tint: 'rgba(255, 180, 0, 0.15)',  filmGrain: false },
+            { index: 3, engineer: 'Jillian',  start: 80,  end: 105, hint: 'S4: Jillian - Music Stanza',    tint: 'rgba(0, 150, 255, 0.15)', filmGrain: false },
+            { index: 4, engineer: 'Zefana',   start: 105, end: 120, hint: 'S5: Zefana - Garden Bloom',     tint: 'rgba(50, 220, 100, 0.15)',filmGrain: false },
+            { index: 5, engineer: 'Onnis',    start: 120, end: 174, hint: 'S6: Onnis - Time Flies',        tint: null,                      filmGrain: false },
+            { index: 6, engineer: 'Director', start: 174, end: 9999,hint: 'Finale: Unification',           tint: 'rgba(255, 150, 0, 0.2)',  filmGrain: false },
+        ];
+        let currentSectionIndex = -1;
+
+        // Reset section-specific state when jumping into a section out of order
+        function onSectionEnter(idx) {
+            // If leaving section 5 (Onnis) for a section BEFORE it, clear tint and 3D assets.
+            // If going to section 6 (Finale), the case 6 handler keeps tint rolling.
+            if (currentSectionIndex === 5 && idx !== 5 && idx !== 6) {
+                onnisClearTrail();
+                onnisTintOpacity = 0;
+                tintOverlay.style.background = '';
+                camera.position.set(0, 0, 5);
+                ['onnisMoon','onnisStars','onnisSunGroup','onnisCalPlane','onnisMoonLight'].forEach(k => {
+                    if (assets[k]) { scene.remove(assets[k]); assets[k] = null; }
+                });
+            }
+            // All sections except Kendall need webcam fully visible
+            if (idx > 0 && webcamStream) {
+                webcamStream.style.opacity = 1;
+                webcamStream.style.filter = 'grayscale(0%)';
+            }
+            switch (idx) {
+                case 0: // Kendall — back to pre-evolution
+                    evolutionStarted = false;
+                    evolutionTimer = 0;
+                    currentStepIndex = 0;
+                    assets.worldSphere.geometry.dispose();
+                    assets.worldSphere.geometry = evolutionGeoms[0];
+                    if (assets.worldSphere.material.color) assets.worldSphere.material.color.setHex(0xffffff);
+                    assets.worldSphere.scale.z = 0.01;
+                    orangeGlow.intensity = 0;
+                    assets.backGlow.material.opacity = 0;
+                    if (webcamStream) { webcamStream.style.opacity = 0; webcamStream.style.filter = 'grayscale(100%)'; }
+                    break;
+                case 1: // Aaliyah — evolution already happened, clear old enemies
+                    evolutionStarted = true;
+                    assets.enemies.forEach(e => scene.remove(e));
+                    assets.enemies.length = 0;
+                    lastBeat = -1;
+                    break;
+                case 2: // Nate — reset snow particles and state
+                    nateHasDescended = false;
+                    nateIsArmed = false;
+                    nateIsGold = false;
+                    assets.particles.forEach(p => {
+                        if (!p) return;
+                        p.position.copy(p.userData.originalPos);
+                        if (p.material.color) p.material.color.setHex(0xffffff);
+                        p.material.opacity = 1;
+                    });
+                    break;
+                case 3: // Jillian — plane back to left edge
+                    assets.planeGroup.position.set(-7, 0, 0);
+                    break;
+                case 4: // Zefana — reset bloom_and_wither sub-state
+                    zefanaState          = 'GROWING';
+                    zefanaFlowersSpawned = 0;
+                    zefanaSpawnTimer     = 0;
+                    zefanaSunCountdown   = ZEFANA_SUN_COUNTDOWN;
+                    zefanaSunFullyRisen  = false;
+                    zefanaSunRiseT       = 0;
+                    zefanaWitherDripTimer     = 0.2;
+                    zefanaWitherGestureActive = false;
+                    zefanaSunFadeOpacity      = 1.0;
+                    assets.zefanaSunGroup.position.set(0, -7, -5);
+                    assets.zefanaSunGroup.visible = false;
+                    // Restore sun material opacities
+                    assets.zefanaSunGroup.children[0].material.transparent = false;
+                    assets.zefanaSunGroup.children[1].material.opacity = 0.18;
+                    assets.zefanaSunGroup.children[2].material.opacity = 0.07;
+                    // Reset all flowers to pre-spawn state
+                    assets.zefanaFlowers.forEach((f, i) => {
+                        const d = assets.zefanaFlowerData[i];
+                        f.scale.setScalar(0.001);
+                        f.position.y = d.groundY - 5;
+                        f.rotation.set(0, 0, 0);
+                        d.spawned = false; d.growProgress = 0; d.isGrowing = false;
+                        d.isWithering = false; d.witherProgress = 0; d.witherTimer = 0;
+                        d.isDead = false; d.isReviving = false; d.reviveProgress = 0;
+                        d.isSway = false;
+                        d.spriteMat.opacity = 1;
+                        d.spriteMat.color.set(0xffffff);
+                        d.stemMat.color.set(0x34A853);
+                    });
+                    break;
+                case 5: { // Onnis — time_flies
+                    console.log('[SECTION 5] Entered');
+                    // Carry over Zefana sun fade
+                    zefanaSunFadeOpacity = 1.0;
+                    // Reset all Onnis state
+                    onnisAppState = 'IDLE'; onnisAnimTime = 0; onnisIdleTimer = 0;
+                    onnisDayness = 0; onnisTintOpacity = 0;
+                    onnisClearTrail();
+                    // Tear down any previous Onnis assets
+                    ['onnisMoon','onnisStars','onnisSunGroup','onnisCalPlane','onnisMoonLight'].forEach(k => {
+                        if (assets[k]) { scene.remove(assets[k]); assets[k] = null; }
+                    });
+                    // Calendar flip state — starts at September, 8 flips to May
+                    onnisCurrentMonth = 8; // September
+                    onnisCalState     = 'WAIT';
+                    onnisCalWaitTimer = 0;
+                    onnisCalFlipIdx   = 0;
+                    onnisCalFlipProg  = 0;
+                    onnisCalDoneAt    = -1;
+                    onnisT_CAL_APPEAR   = onnisT_INTRO + 21;                             // 23 aT = 11.5 real sec
+                    onnisT_FLIP_START   = onnisT_INTRO + 29;                             // 31 aT — ~3.25s static after fade-in
+                    onnisT_CIRCLE_START = onnisT_FLIP_START + onnisTotalFlipTime + 1.5; // ~40 aT
+                    onnisT_ZOOM_START   = onnisT_CIRCLE_START + 2.3;
+                    onnisT_DONE         = onnisT_ZOOM_START + 7.0;
+                    onnisArcSchedule = (() => {
+                        const schedule = []; let t = onnisT_INTRO; let pair = 0;
+                        while (t < 70) {
+                            const half = Math.max(6 * Math.pow(0.60, pair), 1.0);
+                            schedule.push({ t, dur: half, type: 'moon' }); t += half;
+                            schedule.push({ t, dur: half, type: 'sun' });  t += half;
+                            pair++;
+                        }
+                        return schedule;
+                    })();
+                    // Build 3D assets
+                    const starGeo = new THREE.BufferGeometry();
+                    const starPos = new Float32Array(300 * 3);
+                    for (let i = 0; i < 300; i++) {
+                        starPos[i*3]   = (Math.random()-0.5)*50;
+                        starPos[i*3+1] = (Math.random()-0.5)*30;
+                        starPos[i*3+2] = -10 - Math.random()*5;
+                    }
+                    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+                    const starMat = new THREE.PointsMaterial({ color:0xffffff, size:0.06, transparent:true, opacity:0 });
+                    assets.onnisStars = new THREE.Points(starGeo, starMat);
+                    scene.add(assets.onnisStars);
+
+                    const moonMat = new THREE.MeshStandardMaterial({ color:0xd8dde8, roughness:0.9, metalness:0.0 });
+                    assets.onnisMoon = new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 32), moonMat);
+                    assets.onnisMoon.visible = false;
+                    assets.onnisMoon.renderOrder = 4; // draw on top of flowers
+                    scene.add(assets.onnisMoon);
+
+                    const sunCore = new THREE.Mesh(
+                        new THREE.SphereGeometry(0.45, 32, 32),
+                        new THREE.MeshBasicMaterial({ color:0xFDBD2E, depthWrite:false })
+                    );
+                    const sunGlowMesh = new THREE.Mesh(
+                        new THREE.SphereGeometry(0.8, 32, 32),
+                        new THREE.MeshBasicMaterial({ color:0xFFF0A0, transparent:true, opacity:0.25, depthWrite:false })
+                    );
+                    assets.onnisSunGroup = new THREE.Group();
+                    assets.onnisSunGroup.add(sunCore, sunGlowMesh);
+                    assets.onnisSunGroup.visible = false;
+                    assets.onnisSunGroup.renderOrder = -1; // draw behind everything (match original)
+                    scene.add(assets.onnisSunGroup);
+
+                    assets.onnisCalCanvas = document.createElement('canvas');
+                    assets.onnisCalCanvas.width = 840; assets.onnisCalCanvas.height = 700;
+                    assets.onnisCalTexture = new THREE.CanvasTexture(assets.onnisCalCanvas);
+                    assets.onnisCalTexture.colorSpace = THREE.SRGBColorSpace; // canvas is sRGB — prevents Three.js from washing out colors
+                    // depthTest:false + renderOrder:10: calendar always renders on top of everything
+                    // No DoubleSide — scale.x animation never shows the back face
+                    assets.onnisCalMat = new THREE.MeshBasicMaterial({
+                        map: assets.onnisCalTexture, transparent: true, depthTest: false
+                    });
+                    assets.onnisCalPlane = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 3.5), assets.onnisCalMat);
+                    assets.onnisCalPlane.position.set(0, 0.2, 0);
+                    assets.onnisCalPlane.renderOrder = 10; // always in front of stars, flowers, moon/sun
+                    assets.onnisCalMat.opacity = 0;
+                    scene.add(assets.onnisCalPlane);
+
+                    assets.onnisMoonLight = new THREE.DirectionalLight(0xaabbff, 1.2);
+                    assets.onnisMoonLight.position.set(-3, 5, 2);
+                    scene.add(assets.onnisMoonLight);
+
+                    onnisDrawCalendar(8, 0); // draw September at start
+                    break;
+                }
+                case 6: { // Finale — clean up Onnis 3D assets, keep tint rolling
+                    camera.position.set(0, 0, 5);
+                    if (currentSectionIndex === 5) {
+                        onnisClearTrail();
+                        // Keep onnisTintOpacity as-is so updateOnnis can fade it naturally
+                        ['onnisMoon','onnisStars','onnisSunGroup','onnisCalPlane','onnisMoonLight'].forEach(k => {
+                            if (assets[k]) { scene.remove(assets[k]); assets[k] = null; }
+                        });
+                    } else {
+                        // Jumped directly to Finale — start tint at full so credits have the dark sky
+                        onnisTintOpacity = 0.93;
+                    }
+                    break;
+                }
+            }
+        }
+
+        function updateCurrentSection(time) {
+            const idx = SECTIONS.findIndex(s => time >= s.start && time < s.end);
+            if (idx !== currentSectionIndex) {
+                onSectionEnter(idx);
+                currentSectionIndex = idx;
+            }
+        }
 
         function createSignature(num, startPos) {
             const canvas = document.createElement('canvas'); canvas.width = 64; canvas.height = 64;
@@ -366,8 +701,148 @@
         }
 
         // ========================================================================
-        // 4. GESTURE MACHINE 
+        // 4. GESTURE MACHINE
         // ========================================================================
+
+        // Zefana gesture helpers — ported from bloom_and_wither
+        function distance3D(a, b) {
+            const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+            return Math.sqrt(dx*dx + dy*dy + dz*dz);
+        }
+        function isFingerExtended(hand, mcp, pip, tip, threshold = 1.3) {
+            return distance3D(hand[0], hand[tip]) > distance3D(hand[0], hand[mcp]) * threshold;
+        }
+        function isPeaceSign(hand) {
+            return  isFingerExtended(hand, 5,  6,  8,  1.2)
+                &&  isFingerExtended(hand, 9,  10, 12, 1.2)
+                && !isFingerExtended(hand, 13, 14, 16, 1.3)
+                && !isFingerExtended(hand, 17, 18, 20, 1.3);
+        }
+        function isPeaceSpread(hand) {
+            return distance3D(hand[8], hand[12]) > 0.07;
+        }
+
+        // ── Onnis (time_flies) helpers ────────────────────────────────────────
+        const MONTH_NAMES = ['January','February','March','April','May','June',
+            'July','August','September','October','November','December'];
+
+        // Local finger-extension check (mcp→tip vs mcp→pip) — different from Zefana's wrist-based version
+        function onnisFingExtFwd(hand, mcp, pip, tip) {
+            const dx=hand[mcp].x-hand[tip].x, dy=hand[mcp].y-hand[tip].y, dz=hand[mcp].z-hand[tip].z;
+            const ex=hand[mcp].x-hand[pip].x, ey=hand[mcp].y-hand[pip].y, ez=hand[mcp].z-hand[pip].z;
+            return Math.sqrt(dx*dx+dy*dy+dz*dz) > Math.sqrt(ex*ex+ey*ey+ez*ez) * 1.2;
+        }
+        function onnisIsPointing(hand) {
+            // Just require index finger extended — real classroom pointing is sideways,
+            // not toward the camera, so the forwardness check was rejecting valid gestures.
+            return onnisFingExtFwd(hand, 5, 6, 8);
+        }
+        function onnisEaseInOut(t) { return t < 0.5 ? 2*t*t : -1+(4-2*t)*t; }
+        function onnisInvlerp(a, b, v) { return Math.max(0, Math.min(1, (v-a)/(b-a))); }
+        function onnisMoonArcPos(t) { return { x:(2*t-1)*12, y:Math.sin(t*Math.PI)*8.0-5.5, z:-1 }; }
+        function onnisSunArcPos(t)  { return { x:(2*t-1)*12, y:Math.sin(t*Math.PI)*8.0-5.5, z:-1 }; }
+
+        function onnisDrawCalendar(month, circleArc) {
+            if (!assets.onnisCalCanvas) return;
+            const W = 840, H = 700;
+            const ctx = assets.onnisCalCanvas.getContext('2d');
+            const R = 32; // corner radius
+
+            // Clip all drawing to rounded rect so corners are clean
+            ctx.clearRect(0, 0, W, H);
+            ctx.save();
+            ctx.beginPath(); ctx.roundRect(0, 0, W, H, R); ctx.clip();
+            ctx.fillStyle = '#FAF7F0'; ctx.fillRect(0, 0, W, H); // white body
+            ctx.fillStyle = '#F03030'; ctx.fillRect(0, 0, W, 105); // red header
+            ctx.restore();
+
+            ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 56px Georgia, serif';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(MONTH_NAMES[month], W/2, 55);
+            ctx.font = '22px Georgia, serif'; ctx.fillStyle = 'rgba(255,255,255,0.55)';
+            ctx.fillText('2026', W-44, 82);
+            const DAY_NAMES = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+            const cellW = W/7;
+            DAY_NAMES.forEach((d, i) => {
+                ctx.fillStyle = i===0 ? '#EA4335' : i===6 ? '#4285F4' : '#777';
+                ctx.font = 'bold 15px Georgia, serif';
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText(d, cellW*i+cellW/2, 122);
+            });
+            ctx.strokeStyle = '#DDD'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(0,135); ctx.lineTo(W,135); ctx.stroke();
+            const firstDay = new Date(2026, month, 1).getDay();
+            const daysInMonth = new Date(2026, month+1, 0).getDate();
+            const cellH = (H-148)/6;
+            let day = 1;
+            for (let row = 0; row < 6; row++) {
+                for (let col = 0; col < 7; col++) {
+                    if (row*7+col < firstDay || day > daysInMonth) continue;
+                    const cx = col*cellW+cellW/2, cy = 148+row*cellH+cellH/2;
+                    if (month===4 && day===23 && circleArc > 0) {
+                        const rx=32, ry=40, tilt=-0.08;
+                        const startAngle = -Math.PI/2+0.3;
+                        const sweepAngle = Math.PI*1.82*circleArc;
+                        const endAngle = startAngle+sweepAngle;
+                        ctx.save(); ctx.strokeStyle='#111'; ctx.lineWidth=6.5;
+                        ctx.lineCap='round'; ctx.lineJoin='round';
+                        ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, tilt, startAngle, endAngle);
+                        if (circleArc >= 0.92) {
+                            const tp=(circleArc-0.92)/0.08;
+                            const cT=Math.cos(tilt), sT=Math.sin(tilt);
+                            const ex=cx+cT*Math.cos(endAngle)*rx-sT*Math.sin(endAngle)*ry;
+                            const ey2=cy+sT*Math.cos(endAngle)*rx+cT*Math.sin(endAngle)*ry;
+                            ctx.moveTo(ex,ey2); ctx.quadraticCurveTo(ex+12*tp,ey2-4*tp,ex+24*tp,ey2-6*tp);
+                        }
+                        ctx.stroke(); ctx.restore();
+                        ctx.fillStyle='#111'; ctx.font='bold 22px Georgia, serif';
+                    } else {
+                        ctx.fillStyle = col===0?'#EA4335':col===6?'#4285F4':'#111';
+                        ctx.font = 'bold 24px Georgia, serif';
+                    }
+                    ctx.textAlign='center'; ctx.textBaseline='middle';
+                    ctx.fillText(day, cx, cy);
+                    if (month===4 && day===23) {
+                        ctx.save(); ctx.translate(cx, cy+50); ctx.rotate(-0.1);
+                        ctx.fillStyle='#000'; ctx.font='italic bold 22px cursive';
+                        ctx.textAlign='center'; ctx.textBaseline='middle';
+                        ctx.fillText('Demo Day!', 0, 0); ctx.restore();
+                    }
+                    day++;
+                }
+            }
+            if (assets.onnisCalTexture) assets.onnisCalTexture.needsUpdate = true;
+        }
+
+        function onnisClearTrail() {
+            onnisTrailPoints.length = 0; onnisTrailStart = null;
+            onnisTotalTrailDist = 0; onnisSmoothedX = 0; onnisSmoothedY = 0;
+            const tc = document.getElementById('trail-canvas');
+            tc.style.opacity = '0';
+            tc.getContext('2d').clearRect(0, 0, tc.width, tc.height);
+        }
+
+        function onnisDrawTrail(progress) {
+            const tc = document.getElementById('trail-canvas');
+            const ctx = tc.getContext('2d');
+            ctx.clearRect(0, 0, tc.width, tc.height);
+            if (onnisTrailPoints.length < 2) return;
+            const color = progress >= 1 ? '52,168,83' : '251,188,4';
+            ctx.beginPath();
+            ctx.moveTo(onnisTrailPoints[0].x, onnisTrailPoints[0].y);
+            for (let i = 1; i < onnisTrailPoints.length-1; i++) {
+                const mx = (onnisTrailPoints[i].x+onnisTrailPoints[i+1].x)/2;
+                const my = (onnisTrailPoints[i].y+onnisTrailPoints[i+1].y)/2;
+                ctx.quadraticCurveTo(onnisTrailPoints[i].x, onnisTrailPoints[i].y, mx, my);
+            }
+            const last = onnisTrailPoints[onnisTrailPoints.length-1];
+            ctx.lineTo(last.x, last.y);
+            ctx.strokeStyle=`rgba(${color},0.75)`; ctx.lineWidth=5;
+            ctx.lineCap='round'; ctx.lineJoin='round'; ctx.stroke();
+            ctx.beginPath(); ctx.arc(last.x, last.y, 11, 0, Math.PI*2);
+            ctx.fillStyle=`rgba(${color},0.9)`; ctx.fill();
+        }
+
         function evaluateGestures(landmarks, handIndex, totalHands) {
             if (!isDemoActive) return;
             const hand = landmarks;
@@ -391,47 +866,82 @@
             
             if(hState.cooldown > 0) hState.cooldown--;
 
-            // KENDALL
-            if (songTime < 25) {
-                if (handIndex === 0) assets.worldSphere.position.lerp(hState.handPos, 0.2);
-                if (totalHands > 1) evolutionStarted = true; 
-            }
-            // AALIYAH 
-            else if (songTime >= 25 && songTime < 52) {
-                if (isPeace) {
-                    assets.enemies.forEach(e => { if (e && !e.userData.ejected) { e.userData.ejected = true; e.userData.ejectDir = e.position.x > 0 ? 1 : -1; } });
-                }
-            }
-            // NATE 
-            else if (songTime >= 52 && songTime < 80) {
-                if (totalHands > 0) nateHasDescended = true;
-                if (isFist) { nateIsArmed = true; } 
-                else if (isOpenHand && nateIsArmed && songTime >= 65) { nateIsGold = true; }
-            }
-            // JILLIAN 
-            else if (songTime >= 80 && songTime < 105) {
-                assets.planeGroup.position.y += (hState.handPos.y - assets.planeGroup.position.y) * 0.12;
-            }
-            // ZEFANA
-            else if (songTime >= 105 && songTime < 120) {
-                if (handIndex === 0) assets.zefanaFlower.position.lerp(hState.handPos, 0.25);
-                
-                if (isThumbDown) flowerDying = true;
-                else if (isThumbUp) flowerDying = false;
-                
-                if (isOpenHand && songTime >= 112) { 
-                    zefanaSunActive = true; 
-                    flowerDying = true;
-                    assets.sun.position.lerp(hState.handPos, 0.12); 
-                }
-            }
-            // ONNIS
-            else if (songTime >= 120 && songTime < 174) {
-                const isFlick = velocityY < -0.05 && hState.cooldown === 0;
-                if ((hState.wasFist && isOpenHand && hState.cooldown === 0 || isFlick) && releasedSigs < 23) {
-                    releasedSigs++; 
-                    createSignature(releasedSigs, hState.handPos); 
-                    hState.cooldown = 15; 
+            switch (currentSectionIndex) {
+                case 0: // Kendall
+                    if (handIndex === 0) assets.worldSphere.position.lerp(hState.handPos, 0.2);
+                    if (totalHands > 1) evolutionStarted = true;
+                    break;
+                case 1: // Aaliyah
+                    if (isPeace) {
+                        assets.enemies.forEach(e => { if (e && !e.userData.ejected) { e.userData.ejected = true; e.userData.ejectDir = e.position.x > 0 ? 1 : -1; } });
+                    }
+                    break;
+                case 2: // Nate
+                    if (totalHands > 0) nateHasDescended = true;
+                    if (isFist) { nateIsArmed = true; }
+                    else if (isOpenHand && nateIsArmed && songTime >= 65) { nateIsGold = true; }
+                    break;
+                case 3: // Jillian
+                    assets.planeGroup.position.y += (hState.handPos.y - assets.planeGroup.position.y) * 0.12;
+                    break;
+                case 4: // Zefana — bloom_and_wither gestures
+                    if (zefanaState === 'ALIVE') {
+                        const peace  = isPeaceSign(landmarks);
+                        const spread = peace && isPeaceSpread(landmarks);
+                        if (peace && spread) {
+                            zefanaWitherGestureActive = false;
+                            assets.zefanaFlowerData.forEach(d => { d.isSway = true; });
+                        } else if (peace && !spread) {
+                            zefanaWitherGestureActive = true;
+                            assets.zefanaFlowerData.forEach(d => { d.isSway = false; });
+                        } else {
+                            zefanaWitherGestureActive = false;
+                            assets.zefanaFlowerData.forEach(d => { d.isSway = false; });
+                        }
+                    }
+                    break;
+                case 5: { // Onnis — time_flies beam gesture
+                    if (onnisAppState === 'ANIMATING') break;
+                    const pointing = onnisIsPointing(landmarks);
+                    if (!pointing) {
+                        onnisClearTrail(); onnisPointHoldTimer = 0;
+                        if (onnisAppState === 'POINTING' || onnisAppState === 'DRAWING') onnisAppState = 'IDLE';
+                        break;
+                    }
+                    if (onnisAppState === 'IDLE') onnisAppState = 'POINTING';
+                    onnisPointHoldTimer += 1/30;
+                    if (onnisPointHoldTimer / ONNIS_HOLD_REQUIRED < 1) break;
+                    // Hold complete — track beam trail
+                    const rawX = (1-landmarks[8].x)*window.innerWidth;
+                    const rawY = landmarks[8].y*window.innerHeight;
+                    if (!onnisTrailStart) { onnisSmoothedX = rawX; onnisSmoothedY = rawY; }
+                    onnisSmoothedX += (rawX-onnisSmoothedX)*0.35;
+                    onnisSmoothedY += (rawY-onnisSmoothedY)*0.35;
+                    if (!onnisTrailStart) onnisTrailStart = { x:onnisSmoothedX, y:onnisSmoothedY };
+                    onnisTrailPoints.push({ x:onnisSmoothedX, y:onnisSmoothedY });
+                    const prev5 = onnisTrailPoints[onnisTrailPoints.length-2];
+                    if (prev5) {
+                        const dx5=onnisSmoothedX-prev5.x, dy5=onnisSmoothedY-prev5.y;
+                        onnisTotalTrailDist += Math.sqrt(dx5*dx5+dy5*dy5);
+                    }
+                    const beamProgress = Math.min(onnisTotalTrailDist/(window.innerWidth*ONNIS_BEAM_THRESHOLD_FACTOR), 1);
+                    onnisDrawTrail(beamProgress);
+                    if (onnisAppState === 'POINTING' && beamProgress > 0.02) {
+                        onnisAppState = 'DRAWING';
+                        document.getElementById('trail-canvas').style.opacity = '1';
+                    }
+                    if (beamProgress >= 1) {
+                        onnisAppState = 'ANIMATING'; onnisAnimTime = 0;
+                        onnisClearTrail(); onnisPointHoldTimer = 0;
+                        const flash = document.createElement('div');
+                        Object.assign(flash.style, { position:'fixed',top:'0',left:'0',
+                            width:'100%',height:'100%',background:'#fff',opacity:'0.55',
+                            pointerEvents:'none',zIndex:'30',transition:'opacity 0.6s ease-out' });
+                        document.body.appendChild(flash);
+                        requestAnimationFrame(() => { flash.style.opacity='0'; });
+                        setTimeout(() => flash.remove(), 700);
+                    }
+                    break;
                 }
             }
             
@@ -462,7 +972,8 @@
 
                         // ONLY set demo to active once ALL setup completes safely
                         lastTime = performance.now();
-                        isDemoActive = true; 
+                        isDemoActive = true;
+                        audio.play().catch(err => console.warn('Audio blocked:', err));
                     } catch(e) {
                         console.error("DOM Update Failed:", e);
                     }
@@ -476,8 +987,485 @@
             }
         });
 
+        // Arrow keys jump between sections; space bar pauses
+        document.addEventListener('keydown', e => {
+            if (!isDemoActive) return;
+            if (e.key === ' ') {
+                e.preventDefault();
+                isPaused = !isPaused;
+                if (isPaused) {
+                    audio.pause();
+                } else {
+                    audio.play().catch(() => {});
+                    lastTime = performance.now();
+                }
+            }
+            if (e.key === 'ArrowRight') {
+                const next = SECTIONS.find(s => s.start > songTime);
+                if (next) { audio.currentTime = next.start; lastTime = performance.now(); }
+            }
+            if (e.key === 'ArrowLeft') {
+                const prev = [...SECTIONS].reverse().find(s => s.start < songTime - 1);
+                if (prev) { audio.currentTime = prev.start; lastTime = performance.now(); }
+            }
+        });
+
         // ========================================================================
-        // 5. MASTER RENDER CLOCK (Completely bulletproofed)
+        // 5. PER-SECTION UPDATE FUNCTIONS
+        // ========================================================================
+        function updateKendall(delta) {
+            if (evolutionStarted) {
+                assets.backGlow.visible = true;
+                evolutionTimer += delta;
+                const morphRatio = Math.min(1, evolutionTimer / 12.8);
+                if (webcamStream) {
+                    webcamStream.style.opacity = morphRatio;
+                    webcamStream.style.filter = `grayscale(${Math.max(0, 100 - (morphRatio * 100))}%)`;
+                }
+                const targetStep = Math.min(4, Math.floor(evolutionTimer / 3.2) + 1);
+                if (targetStep !== currentStepIndex) {
+                    currentStepIndex = targetStep;
+                    assets.worldSphere.geometry.dispose();
+                    assets.worldSphere.geometry = evolutionGeoms[currentStepIndex];
+                }
+                if (currentStepIndex < 4) {
+                    orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 500, 0.05);
+                    assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.6, 0.05);
+                } else {
+                    orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 100, 0.02);
+                    assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.2, 0.02);
+                }
+                assets.backGlow.position.copy(assets.worldSphere.position);
+                assets.backGlow.position.z = assets.worldSphere.position.z - 0.8;
+                assets.worldSphere.scale.z = THREE.MathUtils.lerp(assets.worldSphere.scale.z, 1.0, 0.03);
+                if (currentStepIndex === 4) {
+                    assets.worldSphere.material.color.lerp(new THREE.Color(0x4285F4).lerp(new THREE.Color(0x34A853), 0.3), 0.03);
+                }
+            } else {
+                currentStepIndex = 0;
+                assets.worldSphere.scale.z = 0.01;
+                orangeGlow.intensity = 0;
+                assets.backGlow.material.opacity = 0;
+                if (assets.worldSphere.material.color) assets.worldSphere.material.color.setHex(0xffffff);
+                if (webcamStream) {
+                    webcamStream.style.opacity = 0;
+                    webcamStream.style.filter = `grayscale(100%)`;
+                }
+            }
+        }
+
+        function updateFlash() {
+            if (!flashOverlay) return;
+            if (songTime >= 22.5 && songTime < 25) {
+                flashOverlay.style.opacity = Math.min(1, (songTime - 22.5) / 2.5);
+                assets.backGlow.scale.setScalar(THREE.MathUtils.lerp(assets.backGlow.scale.x, 2.5, 0.05));
+            } else if (songTime >= 25 && songTime < 27) {
+                flashOverlay.style.opacity = Math.max(0, 1 - (songTime - 25) / 2);
+            } else {
+                flashOverlay.style.opacity = 0;
+            }
+        }
+
+        function updateAaliyah(delta) {
+            if (Math.floor(songTime * (BPM / 60)) !== lastBeat && songTime < 50) {
+                const e = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000 }));
+                e.position.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 9, -12);
+                e.userData = { ejected: false, ejectDir: 0 };
+                scene.add(e);
+                assets.enemies.push(e);
+                lastBeat = Math.floor(songTime * (BPM / 60));
+            }
+            assets.enemies.forEach(e => {
+                if (!e) return;
+                if (e.userData.ejected) { e.position.x += e.userData.ejectDir * 0.9; e.position.z -= 0.5; }
+                else { e.position.z += 0.18; }
+            });
+        }
+
+        function updateNate(delta) {
+            if (nateHasDescended) {
+                assets.particles.forEach(p => {
+                    if (!p) return;
+                    if (!nateIsGold) {
+                        if (nateIsArmed && handStates[0]) {
+                            p.position.lerp(handStates[0].handPos, 0.08);
+                        } else {
+                            p.position.y -= p.userData.fallSpeed;
+                            p.position.x += Math.sin(songTime * 0.5 + p.userData.waveOffset) * 0.01;
+                            if (p.position.y < -5) p.position.y = 15;
+                        }
+                        p.material.opacity = 0.5 + Math.sin(songTime * p.userData.twinkleSpeed * 10) * 0.5;
+                    } else {
+                        if (p.material.color) p.material.color.setHex(0xFFD700);
+                        p.userData.velocity.set(
+                            Math.sin(songTime * 1.2 + p.userData.waveOffset) * 0.08,
+                            Math.cos(songTime * 1.2 + p.userData.waveOffset) * 0.08,
+                            (Math.random() - 0.5) * 0.04
+                        );
+                        p.position.add(p.userData.velocity);
+                    }
+                });
+            }
+        }
+
+        function updateJillian(delta) {
+            assets.planeGroup.position.x = -7 + 14 * ((songTime - 80) / 25);
+            assets.planeGroup.rotation.y = Math.PI / 2;
+        }
+
+        function updateZefana(delta) {
+            // GROWING — spawn and grow flowers one by one
+            if (zefanaState === 'GROWING') {
+                zefanaSpawnTimer += delta;
+                if (zefanaSpawnTimer >= ZEFANA_SPAWN_INTERVAL && zefanaFlowersSpawned < FLOWER_COUNT) {
+                    const d = assets.zefanaFlowerData[zefanaFlowersSpawned];
+                    d.spawned = true;
+                    d.isGrowing = true;
+                    zefanaFlowersSpawned++;
+                    zefanaSpawnTimer = 0;
+                }
+                // Transition to ALIVE when all flowers are fully grown
+                if (zefanaFlowersSpawned >= FLOWER_COUNT &&
+                    assets.zefanaFlowerData.every(d => !d.isGrowing || d.growProgress >= 1)) {
+                    zefanaState = 'ALIVE';
+                    zefanaSunCountdown = ZEFANA_SUN_COUNTDOWN;
+                }
+            }
+
+            // ALIVE — gestures active, sun counting down
+            if (zefanaState === 'ALIVE') {
+                zefanaSunCountdown -= delta;
+
+                // Drip one flower into withering every 0.1s while gesture held
+                if (zefanaWitherGestureActive) {
+                    zefanaWitherDripTimer += delta;
+                    if (zefanaWitherDripTimer >= 0.1) {
+                        zefanaWitherDripTimer = 0;
+                        const eligible = assets.zefanaFlowers.filter((f, i) => {
+                            const d = assets.zefanaFlowerData[i];
+                            return d.spawned && !d.isDead && !d.isWithering && d.witherProgress === 0;
+                        });
+                        if (eligible.length > 0) {
+                            const idx = assets.zefanaFlowers.indexOf(eligible[Math.floor(Math.random() * eligible.length)]);
+                            assets.zefanaFlowerData[idx].isWithering = true;
+                            assets.zefanaFlowerData[idx].witherTimer  = 0;
+                        }
+                    }
+                } else {
+                    zefanaWitherDripTimer = 0.1;
+                }
+
+                // Sun countdown expired — start sun rising
+                if (zefanaSunCountdown <= 0) {
+                    zefanaState = 'SUN_RISING';
+                    assets.zefanaSunGroup.visible = true;
+                    assets.zefanaFlowerData.forEach(d => { d.isSway = false; d.isWithering = false; });
+                    // Kick off revival on all withered/dead flowers immediately
+                    assets.zefanaFlowers.forEach((f, i) => {
+                        const d = assets.zefanaFlowerData[i];
+                        if (d.isWithering || d.isDead || d.witherProgress > 0) {
+                            d.isWithering = false; d.isDead = false;
+                            d.witherProgress = 0; d.isReviving = true; d.reviveProgress = 0;
+                        }
+                        d.spriteMat.color.set(0xFFDD88);
+                        d.stemMat.color.set(0x55DD66);
+                    });
+                }
+            }
+
+            // SUN_RISING — sun climbs, sky warms
+            if (zefanaState === 'SUN_RISING') {
+                assets.zefanaSunGroup.position.y += 0.03 * (delta / 0.016);
+                zefanaSunRiseT = Math.min((assets.zefanaSunGroup.position.y + 7) / 9.5, 1);
+                if (assets.zefanaSunGroup.position.y >= 2.8) {
+                    zefanaState = 'REVIVED';
+                    zefanaSunFullyRisen = true;
+                }
+            }
+
+            // Per-flower animation
+            assets.zefanaFlowers.forEach((flower, i) => {
+                const d = assets.zefanaFlowerData[i];
+                if (!d.spawned) return;
+
+                // Grow up from underground
+                if (d.isGrowing) {
+                    d.growProgress = Math.min(d.growProgress + ZEFANA_GROW_SPEED * (delta / 0.016), 1);
+                    const eased = 1 - Math.pow(1 - d.growProgress, 3);
+                    flower.scale.setScalar(eased * d.baseScale);
+                    flower.position.y = lerp(d.startY, d.targetY, eased);
+                    if (d.growProgress >= 1) {
+                        d.isGrowing = false;
+                        flower.position.y = d.targetY;
+                        flower.scale.setScalar(d.baseScale);
+                    }
+                }
+
+                // Sway
+                const inSunPhase = zefanaState === 'SUN_RISING' || zefanaState === 'REVIVED';
+                const shouldSway = (d.isSway || inSunPhase) && !d.isDead && !d.isWithering && d.witherProgress === 0;
+                if (shouldSway) {
+                    const amp    = d.isSway ? d.swayAmplitude : d.swayAmplitude * zefanaSunRiseT * 0.55;
+                    const target = Math.sin(songTime * SWAY_SPEED) * amp;
+                    flower.rotation.z = lerp(flower.rotation.z, target, 0.06);
+                }
+
+                // Wither
+                if ((d.isWithering || d.witherProgress > 0) && !d.isDead) {
+                    d.witherTimer += delta;
+                    if (d.witherTimer >= d.witherDelay) {
+                        d.witherProgress = Math.min(d.witherProgress + d.witherSpeed * (delta / 0.016), 1);
+                        flower.scale.y   = d.baseScale * (1 - d.witherProgress * 0.65);
+                        d.spriteMat.opacity = Math.max(1 - d.witherProgress * 0.85, 0.1);
+                        d.stemMat.color.setRGB(
+                            lerp(0x34/255, 0x2A/255, d.witherProgress),
+                            lerp(0xA8/255, 0x3A/255, d.witherProgress),
+                            lerp(0x53/255, 0x10/255, d.witherProgress)
+                        );
+                        flower.rotation.x = d.witherProgress * 0.45;
+                        if (d.witherProgress >= 1) { d.isDead = true; d.isWithering = false; }
+                    }
+                }
+
+                // Revive
+                if (d.isReviving) {
+                    d.reviveProgress = Math.min(d.reviveProgress + 0.002 * (delta / 0.016), 1);
+                    flower.scale.set(lerp(flower.scale.x, d.baseScale, 0.012), lerp(flower.scale.y, d.baseScale, 0.012), lerp(flower.scale.z, d.baseScale, 0.012));
+                    d.spriteMat.opacity = lerp(d.spriteMat.opacity, 1, 0.012);
+                    flower.rotation.x   = lerp(flower.rotation.x, 0, 0.012);
+                    d.stemMat.color.lerpColors(d.stemMat.color, new THREE.Color(0x34A853), 0.012);
+                    if (d.reviveProgress >= 1) {
+                        d.isReviving = false; d.spriteMat.opacity = 1;
+                        flower.rotation.x = 0;
+                        flower.scale.setScalar(d.baseScale);
+                    }
+                }
+
+                // Warm glow fades back to white after sun fully rises
+                if (zefanaSunFullyRisen) {
+                    d.spriteMat.color.lerp(new THREE.Color(0xffffff), 0.002);
+                }
+            });
+        }
+
+        // Passive sway — called from updateOnnis so flowers stay alive in the background
+        function updateZefanaSway(delta) {
+            assets.zefanaFlowers.forEach((flower, i) => {
+                const d = assets.zefanaFlowerData[i];
+                if (!d || !d.spawned || d.isDead) return;
+                const target = Math.sin(songTime * SWAY_SPEED) * d.swayAmplitude * 0.4;
+                flower.rotation.z = lerp(flower.rotation.z, target, 0.04);
+            });
+        }
+
+
+        function updateTimeFly(delta) {
+            // ── Zefana cleanup (always runs while section 5 is active) ──────────
+            zefanaSunFadeOpacity = Math.max(0, zefanaSunFadeOpacity - delta * 0.5);
+            const [sunCore, sunGlow, sunOuter] = assets.zefanaSunGroup.children;
+            sunCore.material.transparent = true;
+            sunCore.material.opacity  = zefanaSunFadeOpacity;
+            sunGlow.material.opacity  = 0.18 * zefanaSunFadeOpacity;
+            sunOuter.material.opacity = 0.07 * zefanaSunFadeOpacity;
+            if (zefanaSunFadeOpacity <= 0) assets.zefanaSunGroup.visible = false;
+            updateZefanaSway(delta);
+
+            // ── Dark silhouette tint — color lerps black→blue with dayness ──────
+            onnisTintOpacity = Math.min(0.93, onnisTintOpacity + delta * 2);
+            const _skyR = Math.round(2  + onnisDayness * 28);
+            const _skyG = Math.round(3  + onnisDayness * 67);
+            const _skyB = Math.round(8  + onnisDayness * 172);
+            tintOverlay.style.background = `rgba(${_skyR},${_skyG},${_skyB},${onnisTintOpacity})`;
+
+            // ── Idle auto-trigger after 15s ────────────────────────────────────
+            if (onnisAppState !== 'ANIMATING') {
+                onnisIdleTimer += delta;
+                if (onnisIdleTimer >= ONNIS_AUTO_TRIGGER) {
+                    onnisAppState = 'ANIMATING'; onnisAnimTime = 0; onnisClearTrail();
+                }
+                return; // nothing to animate yet
+            }
+
+            // ── Animation clock (2× real speed) ───────────────────────────────
+            onnisAnimTime += delta * 2.0;
+            const aT = onnisAnimTime;
+
+            // Stars fade in during intro
+            if (assets.onnisStars) {
+                const introT = onnisInvlerp(0, onnisT_INTRO, aT);
+                assets.onnisStars.material.opacity = lerp(
+                    assets.onnisStars.material.opacity,
+                    (1 - onnisDayness) * 0.85 * onnisEaseInOut(introT),
+                    0.10
+                );
+            }
+
+            // Moon visible after intro
+            if (assets.onnisMoon) assets.onnisMoon.visible = aT >= onnisT_INTRO;
+
+            // ── Celestial cycles ───────────────────────────────────────────────
+            const currentArc = aT < onnisT_DONE
+                ? onnisArcSchedule.find(a => aT >= a.t && aT < a.t + a.dur)
+                : null;
+            if (currentArc && assets.onnisMoon && assets.onnisSunGroup) {
+                const arcT = onnisInvlerp(currentArc.t, currentArc.t + currentArc.dur, aT);
+                const targetDay = currentArc.type === 'sun' ? Math.sin(arcT * Math.PI) : 0;
+                onnisDayness = lerp(onnisDayness, targetDay, 0.10);
+                if (currentArc.type === 'sun') {
+                    const p = onnisSunArcPos(arcT);
+                    assets.onnisSunGroup.position.set(p.x, p.y, p.z);
+                    assets.onnisSunGroup.visible = true;
+                    assets.onnisMoon.visible = false;
+                } else {
+                    const p = onnisMoonArcPos(arcT);
+                    assets.onnisMoon.position.set(p.x, p.y, p.z);
+                    assets.onnisMoon.visible = true;
+                    assets.onnisSunGroup.visible = false;
+                }
+            }
+
+            // ── Calendar fade in ──────────────────────────────────────────────
+            if (assets.onnisCalMat) {
+                assets.onnisCalMat.opacity = onnisEaseInOut(
+                    onnisInvlerp(onnisT_CAL_APPEAR, onnisT_CAL_APPEAR + 1.5, aT)
+                );
+            }
+
+            // ── Calendar flip (scale.x 1→0→1 per flip; looks like Y-rotation) ──────
+            // 8 flips total: Sep→Oct→Nov→Dec→Jan→Feb→Mar→Apr→May
+            // Starts 2 real-seconds after calendar is fully visible.
+            // Duration: 1.8 × 0.75^i (slow first flip, accelerating to 0.28s min).
+            // Month swaps at scale.x = 0 (invisible midpoint) — change is never visible.
+            if (assets.onnisCalPlane) {
+                // Transition WAIT → FLIP when time comes
+                if (onnisCalState === 'WAIT' && aT >= onnisT_FLIP_START) {
+                    onnisCalState    = 'FLIP';
+                    onnisCalFlipIdx  = 0;
+                    onnisCalFlipProg = 0;
+                }
+
+                if (onnisCalState === 'FLIP') {
+                    const flipDur = onnisFlipDurations[onnisCalFlipIdx]; // animTime units
+                    onnisCalFlipProg += (delta * 2.0) / flipDur;
+                    onnisCalFlipProg = Math.min(onnisCalFlipProg, 1);
+
+                    if (onnisCalFlipProg < 0.5) {
+                        // Squish toward invisible
+                        assets.onnisCalPlane.scale.x = 1 - onnisCalFlipProg * 2;
+                    } else {
+                        // At invisible midpoint: swap month, then unsquish
+                        const targetMonth = (8 + onnisCalFlipIdx + 1) % 12;
+                        if (onnisCurrentMonth !== targetMonth) {
+                            onnisCurrentMonth = targetMonth;
+                            onnisDrawCalendar(onnisCurrentMonth, 0);
+                        }
+                        assets.onnisCalPlane.scale.x = (onnisCalFlipProg - 0.5) * 2;
+                    }
+
+                    if (onnisCalFlipProg >= 1) {
+                        assets.onnisCalPlane.scale.x = 1;
+                        onnisCalFlipIdx++;
+                        onnisCalFlipProg = 0;
+                        if (onnisCalFlipIdx >= 8) { // all 8 flips done → May
+                            onnisCalState     = 'DONE';
+                            onnisCurrentMonth = 4; // May
+                            onnisDrawCalendar(4, 0);
+                            onnisCalDoneAt    = aT;
+                            // T_CIRCLE_START/ZOOM_START/DONE were pre-computed at section entry
+                        }
+                    }
+                }
+
+                if (onnisCalState === 'DONE') {
+                    assets.onnisCalPlane.scale.x = 1; // always full width
+                }
+
+                // Safety: zero out any rogue rotation (never expect Y/Z spin)
+                assets.onnisCalPlane.rotation.set(0, 0, 0);
+            }
+
+            // ── Red circle around May 23 (after spin done) ────────────────────
+            if (onnisCalState === 'DONE' && onnisCalDoneAt >= 0 && aT >= onnisT_CIRCLE_START) {
+                const circleT = onnisInvlerp(onnisT_CIRCLE_START, onnisT_CIRCLE_START + 2.3, aT);
+                onnisDrawCalendar(4, onnisEaseInOut(circleT));
+            }
+
+            // ── Camera zoom into May 23 ────────────────────────────────────────
+            if (onnisCalState === 'DONE' && onnisCalDoneAt >= 0 && aT >= onnisT_ZOOM_START) {
+                const t = onnisInvlerp(onnisT_ZOOM_START, onnisT_DONE, aT);
+                const zoomT = t * t * t;
+                const calW = 4.2, calH = 3.5;
+                const _cellH = (700 - 148) / 6;
+                const _may23CanvasY = 148 + 3 * _cellH + _cellH / 2;
+                const _may23UvV = 1 - _may23CanvasY / 700;
+                const may23WorldX = assets.onnisCalPlane.position.x + (6/7 - 0.5 + 0.5/7) * calW;
+                const may23WorldY = assets.onnisCalPlane.position.y + (_may23UvV - 0.5) * calH;
+                camera.position.x = lerp(0, may23WorldX * 0.9, zoomT);
+                camera.position.y = lerp(0, may23WorldY * 0.9, zoomT);
+                camera.position.z = lerp(5, 0.9, zoomT);
+            }
+
+            // ── End state — settle on daytime ─────────────────────────────────
+            if (onnisT_DONE < 9999 && aT >= onnisT_DONE) {
+                onnisDayness = lerp(onnisDayness, 1.0, 0.08);
+                if (assets.onnisMoon) assets.onnisMoon.visible = false;
+                if (assets.onnisSunGroup) {
+                    assets.onnisSunGroup.visible = true;
+                    assets.onnisSunGroup.position.set(2.5, 2.5, -1);
+                }
+            }
+        }
+
+        function updateOnnis(delta) {
+            // Carry dark tint from section 5 through the Finale, fading in the last 4 seconds
+            if (onnisTintOpacity > 0) {
+                const fadeStart = 174; // songTime where Finale begins
+                const fadeEnd   = 178; // MAX_TIME
+                if (songTime >= fadeEnd) {
+                    onnisTintOpacity = 0;
+                } else if (songTime >= fadeStart) {
+                    onnisTintOpacity = Math.max(0, 0.93 * (1 - (songTime - fadeStart) / (fadeEnd - fadeStart)));
+                }
+                const _oR = Math.round(2 + onnisDayness * 28);
+                const _oG = Math.round(3 + onnisDayness * 67);
+                const _oB = Math.round(8 + onnisDayness * 172);
+                tintOverlay.style.background = `rgba(${_oR},${_oG},${_oB},${onnisTintOpacity})`;
+            }
+
+            // Finale (section 6) — signatures merge into globe
+            if (songTime < 174) {
+                assets.signatures.forEach(sig => {
+                    if (!sig) return;
+                    sig.position.lerp(sig.userData.targetPos, 0.08);
+                    if (releasedSigs >= 23) sig.position.y += Math.sin(songTime * 4 + sig.userData.bounceOffset) * 0.015;
+                });
+            } else {
+                let mergedCount = 0;
+                const activeHandState = handStates.find(h => h.wasFist);
+                assets.signatures.forEach(sig => {
+                    if (!sig) return;
+                    if (activeHandState && sig.visible) {
+                        sig.position.lerp(activeHandState.handPos, 0.15);
+                        if (sig.position.distanceTo(activeHandState.handPos) < 0.6) sig.visible = false;
+                    }
+                    if (!sig.visible) mergedCount++;
+                    else sig.position.y += Math.sin(songTime + sig.userData.id) * 0.005;
+                });
+                if (mergedCount > 0) {
+                    assets.finaleGlobe.visible = true;
+                    if (activeHandState) assets.finaleGlobe.position.lerp(activeHandState.handPos, 0.2);
+                    const targetScale = mergedCount / 23;
+                    assets.finaleGlobe.scale.setScalar(THREE.MathUtils.lerp(assets.finaleGlobe.scale.x, Math.max(0.01, targetScale), 0.1));
+                    assets.finaleGlobe.rotation.y += 0.02;
+                }
+            }
+        }
+
+        // Lookup table mapping section index to its update function
+        const sectionUpdaters = [updateKendall, updateAaliyah, updateNate, updateJillian, updateZefana, updateTimeFly, updateOnnis];
+
+        // ========================================================================
+        // 6. MASTER RENDER CLOCK (Completely bulletproofed)
         // ========================================================================
         const tintOverlay = document.getElementById('tint-overlay');
         const webcamStream = document.getElementById('webcam-monitor');
@@ -490,233 +1478,55 @@
             if (!isDemoActive) return;
 
             try {
-                const now = performance.now(); 
+                const now = performance.now();
                 const delta = (now - lastTime) / 1000;
-                songTime += delta; 
                 lastTime = now;
+                songTime = audio.currentTime; // audio is the source of truth
+                updateCurrentSection(songTime);
 
                 // --------------------------------------------------
                 // VISIBILITY CONTROLLER
                 // --------------------------------------------------
-                assets.worldSphere.visible = songTime < 25;
-                assets.backGlow.visible = songTime < 25;
-                assets.enemies.forEach(e => { if(e) e.visible = (songTime >= 25 && songTime < 52); });
-                assets.particleGroup.visible = (songTime >= 52 && songTime < 80);
-                assets.planeGroup.visible = (songTime >= 80 && songTime < 105);
-                assets.musicStaff.visible = (songTime >= 80 && songTime < 105);
-                assets.zefanaFlower.visible = (songTime >= 105 && songTime < 120);
-                
-                if (songTime < 105 || songTime >= 178) {
-                    assets.sun.visible = false;
-                    assets.flowerGarden.visible = false;
-                } else {
-                    assets.flowerGarden.visible = zefanaSunActive;
-                    assets.sun.visible = zefanaSunActive;
-                }
-
-                assets.sigGroup.visible = (songTime >= 120);
-                assets.finaleGlobe.visible = false; 
+                assets.worldSphere.visible = (currentSectionIndex === 0);
+                assets.backGlow.visible = (currentSectionIndex === 0);
+                assets.enemies.forEach(e => { if (e) e.visible = (currentSectionIndex === 1); });
+                assets.particleGroup.visible = (currentSectionIndex === 2);
+                assets.planeGroup.visible = (currentSectionIndex === 3);
+                assets.musicStaff.visible = (currentSectionIndex === 3);
+                assets.zefanaFlowerGroup.visible = (currentSectionIndex === 4 || currentSectionIndex === 5);
+                assets.zefanaSunGroup.visible = (currentSectionIndex === 4 && (zefanaState === 'SUN_RISING' || zefanaState === 'REVIVED'))
+                    || (currentSectionIndex === 5 && zefanaSunFadeOpacity > 0);
+                assets.sigGroup.visible = (currentSectionIndex >= 6);
+                assets.finaleGlobe.visible = false;
+                // Onnis assets — visibility managed internally by updateTimeFly, but hide when not in section 5
+                if (assets.onnisStars)    assets.onnisStars.visible    = (currentSectionIndex === 5) && assets.onnisStars.visible;
+                if (assets.onnisCalPlane) assets.onnisCalPlane.visible = (currentSectionIndex === 5);
 
                 // --------------------------------------------------
-                // COLOR TINTING & TEXTURE CONTROLLER 
+                // COLOR TINTING & TEXTURE CONTROLLER
                 // --------------------------------------------------
-                if (tintOverlay) {
-                    if (songTime < 25 && !evolutionStarted) {
-                        tintOverlay.style.background = 'rgba(0,0,0,1)'; 
-                    } else if (songTime < 25 && evolutionStarted) {
-                        tintOverlay.style.background = 'rgba(0,0,0,0)'; 
-                    } else if (songTime >= 25 && songTime < 52) {
-                        tintOverlay.style.background = 'rgba(30, 0, 50, 0.4)'; 
-                    } else if (songTime >= 52 && songTime < 80) {
-                        tintOverlay.style.background = 'rgba(255, 180, 0, 0.15)'; 
-                    } else if (songTime >= 80 && songTime < 105) {
-                        tintOverlay.style.background = 'rgba(0, 150, 255, 0.15)'; 
-                    } else if (songTime >= 105 && songTime < 120) {
-                        tintOverlay.style.background = 'rgba(50, 220, 100, 0.15)'; 
-                    } else if (songTime >= 120) {
-                        tintOverlay.style.background = 'rgba(255, 150, 0, 0.2)'; 
-                    }
+                if (tintOverlay && currentSectionIndex >= 0) {
+                    // Kendall's tint is dynamic — depends on whether evolution has triggered
+                    const tint = currentSectionIndex === 0
+                        ? (evolutionStarted ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)')
+                        : SECTIONS[currentSectionIndex].tint;
+                    if (tint) tintOverlay.style.background = tint;
                 }
 
-                // Film Grain specific to Kendall's section
                 if (filmGrainOverlay) {
-                    if (songTime < 25) {
-                        filmGrainOverlay.style.opacity = '0.25';
-                    } else {
-                        filmGrainOverlay.style.opacity = '0';
-                    }
+                    filmGrainOverlay.style.opacity = (currentSectionIndex >= 0 && SECTIONS[currentSectionIndex].filmGrain) ? '0.25' : '0';
                 }
+
+                // Paused: visuals are up to date, skip physics and render
+                if (isPaused) { renderer.render(scene, camera); return; }
 
                 // --------------------------------------------------
                 // ANIMATION & PHYSICS ROUTING
                 // --------------------------------------------------
-
-                if (songTime < 25) {
-                    if (evolutionStarted) {
-                        assets.backGlow.visible = true;
-                        evolutionTimer += delta;
-                        
-                        const morphRatio = Math.min(1, evolutionTimer / 12.8);
-                        
-                        if (webcamStream) {
-                            webcamStream.style.opacity = morphRatio;
-                            webcamStream.style.filter = `grayscale(${Math.max(0, 100 - (morphRatio * 100))}%)`;
-                        }
-
-                        const targetStep = Math.min(4, Math.floor(evolutionTimer / 3.2) + 1);
-                        if (targetStep !== currentStepIndex) {
-                            currentStepIndex = targetStep;
-                            assets.worldSphere.geometry.dispose();
-                            assets.worldSphere.geometry = evolutionGeoms[currentStepIndex];
-                        }
-                        
-                        if (currentStepIndex < 4) {
-                            orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 500, 0.05);
-                            assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.6, 0.05);
-                        } else {
-                            orangeGlow.intensity = THREE.MathUtils.lerp(orangeGlow.intensity, 100, 0.02);
-                            assets.backGlow.material.opacity = THREE.MathUtils.lerp(assets.backGlow.material.opacity, 0.2, 0.02);
-                        }
-                        assets.backGlow.position.copy(assets.worldSphere.position);
-                        assets.backGlow.position.z = assets.worldSphere.position.z - 0.8;
-                        assets.worldSphere.scale.z = THREE.MathUtils.lerp(assets.worldSphere.scale.z, 1.0, 0.03);
-                        
-                        if (currentStepIndex === 4) {
-                            assets.worldSphere.material.color.lerp(new THREE.Color(0x4285F4).lerp(new THREE.Color(0x34A853), 0.3), 0.03);
-                        }
-                    } else {
-                        currentStepIndex = 0; 
-                        assets.worldSphere.scale.z = 0.01; 
-                        orangeGlow.intensity = 0; 
-                        assets.backGlow.material.opacity = 0; 
-                        if(assets.worldSphere.material.color) assets.worldSphere.material.color.setHex(0xffffff); 
-                        
-                        if (webcamStream) {
-                            webcamStream.style.opacity = 0;
-                            webcamStream.style.filter = `grayscale(100%)`;
-                        }
-                    }
+                if (currentSectionIndex >= 0) {
+                    sectionUpdaters[currentSectionIndex](delta);
                 }
-
-                if (flashOverlay) {
-                    if (songTime >= 22.5 && songTime < 25) { 
-                        flashOverlay.style.opacity = Math.min(1, (songTime - 22.5) / 2.5);
-                        assets.backGlow.scale.setScalar(THREE.MathUtils.lerp(assets.backGlow.scale.x, 2.5, 0.05));
-                    }
-                    else if (songTime >= 25 && songTime < 27) {
-                        flashOverlay.style.opacity = Math.max(0, 1 - (songTime - 25) / 2);
-                    } else {
-                        flashOverlay.style.opacity = 0;
-                    }
-                }
-
-                if (songTime >= 25 && songTime < 52) {
-                    if (Math.floor(songTime * (BPM / 60)) !== lastBeat && songTime < 50) {
-                        const e = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshStandardMaterial({color: 0xff0000, emissive: 0xff0000}));
-                        e.position.set((Math.random()-0.5)*14, (Math.random()-0.5)*9, -12);
-                        e.userData = { ejected: false, ejectDir: 0 }; 
-                        scene.add(e); 
-                        assets.enemies.push(e); 
-                        lastBeat = Math.floor(songTime * (BPM / 60));
-                    }
-                    assets.enemies.forEach((e) => { 
-                        if(!e) return;
-                        if (e.userData.ejected) { e.position.x += e.userData.ejectDir * 0.9; e.position.z -= 0.5; } 
-                        else { e.position.z += 0.18; } 
-                    });
-                }
-
-                if (songTime >= 52 && songTime < 80) {
-                    if (nateHasDescended) {
-                        assets.particles.forEach(p => { 
-                            if(!p) return;
-                            if (!nateIsGold) { 
-                                if (nateIsArmed && handStates[0]) {
-                                    p.position.lerp(handStates[0].handPos, 0.08); 
-                                } else {
-                                    p.position.y -= p.userData.fallSpeed; 
-                                    p.position.x += Math.sin(songTime * 0.5 + p.userData.waveOffset) * 0.01;
-                                    if (p.position.y < -5) p.position.y = 15; 
-                                }
-                                p.material.opacity = 0.5 + Math.sin(songTime * p.userData.twinkleSpeed * 10) * 0.5; 
-                            } else {
-                                if(p.material.color) p.material.color.setHex(0xFFD700); 
-                                p.userData.velocity.set(Math.sin(songTime * 1.2 + p.userData.waveOffset) * 0.08, Math.cos(songTime * 1.2 + p.userData.waveOffset) * 0.08, (Math.random()-0.5) * 0.04);
-                                p.position.add(p.userData.velocity);
-                            }
-                        });
-                    }
-                }
-
-                if (songTime >= 80 && songTime < 105) { 
-                    assets.planeGroup.position.x = -7 + 14 * ((songTime - 80) / 25); 
-                    assets.planeGroup.rotation.y = Math.PI / 2; 
-                }
-
-                if (songTime >= 105 && songTime < 120) {
-                    if (flowerDying) {
-                        assets.flowerStem.scale.y = THREE.MathUtils.lerp(assets.flowerStem.scale.y, 0.01, 0.1);
-                        assets.petals.forEach(p => {
-                            if(!p) return;
-                            const targetY = -3 - assets.zefanaFlower.position.y;
-                            p.position.y = THREE.MathUtils.lerp(p.position.y, targetY, 0.08);
-                            p.rotation.x += 0.05;
-                            if(p.material.color) p.material.color.lerp(new THREE.Color(0xaa5588), 0.02); 
-                        });
-                    } else {
-                        assets.flowerStem.scale.y = THREE.MathUtils.lerp(assets.flowerStem.scale.y, 1.0, 0.1);
-                        assets.petals.forEach(p => {
-                            if(!p) return;
-                            p.position.y = THREE.MathUtils.lerp(p.position.y, 0.45, 0.1);
-                            p.rotation.set(0, -p.userData.rotationOffset, 0.5);
-                            if(p.material.color) p.material.color.lerp(new THREE.Color(0xFF69B4), 0.05);
-                        });
-                    }
-                    
-                    if (zefanaSunActive) {
-                        assets.zefanaFlower.position.y = THREE.MathUtils.lerp(assets.zefanaFlower.position.y, -5, 0.02);
-                    }
-                }
-
-                if (zefanaSunActive && songTime < 178) {
-                    assets.flowerGarden.children.forEach(flower => { 
-                        if(!flower) return;
-                        flower.userData.bloomProgress = Math.min(1, flower.userData.bloomProgress + 0.025); 
-                        flower.scale.setScalar(flower.userData.bloomProgress); 
-                        flower.position.y = THREE.MathUtils.lerp(-3, flower.userData.targetY, flower.userData.bloomProgress); 
-                    });
-                }
-
-                if (songTime >= 120) {
-                    if (songTime < 174) {
-                        assets.signatures.forEach(sig => { 
-                            if(!sig) return;
-                            sig.position.lerp(sig.userData.targetPos, 0.08); 
-                            if (releasedSigs >= 23) sig.position.y += Math.sin(songTime * 4 + sig.userData.bounceOffset) * 0.015; 
-                        });
-                    } else {
-                        let mergedCount = 0;
-                        const activeHandState = handStates.find(h => h.wasFist);
-                        
-                        assets.signatures.forEach(sig => {
-                            if(!sig) return;
-                            if (activeHandState && sig.visible) {
-                                sig.position.lerp(activeHandState.handPos, 0.15);
-                                if (sig.position.distanceTo(activeHandState.handPos) < 0.6) sig.visible = false;
-                            }
-                            if (!sig.visible) mergedCount++;
-                            else sig.position.y += Math.sin(songTime + sig.userData.id) * 0.005;
-                        });
-
-                        if (mergedCount > 0) {
-                            assets.finaleGlobe.visible = true;
-                            if (activeHandState) assets.finaleGlobe.position.lerp(activeHandState.handPos, 0.2);
-                            const targetScale = mergedCount / 23;
-                            assets.finaleGlobe.scale.setScalar(THREE.MathUtils.lerp(assets.finaleGlobe.scale.x, Math.max(0.01, targetScale), 0.1));
-                            assets.finaleGlobe.rotation.y += 0.02;
-                        }
-                    }
-                }
+                updateFlash();
 
                 // --------------------------------------------------
                 // UI TELEPROMPTER & YOUTUBE UPDATES
@@ -725,40 +1535,23 @@
                 let nextCue = "Wait for Launch";
                 let nextHint = "System Ready";
 
-                if (songTime < 25) { 
-                    nextEng = "Kendall"; 
-                    nextCue = evolutionStarted ? "EVOLVING..." : "PLACE SECOND HAND TO TRIGGER."; 
-                    nextHint = "S1: Kendall - Earth Evolution"; 
-                }
-                else if (songTime < 52) { 
-                    nextEng = "Aaliyah"; 
-                    nextCue = "PEACE SIGN: Blast Monsters."; 
-                    nextHint = "S2: Aaliyah - Defense"; 
-                }
-                else if (songTime < 80) { 
-                    nextEng = "Nate"; 
-                    nextCue = nateIsGold ? "RELEASED!" : (nateHasDescended ? "CATCH SNOW in FIST then RELEASE (after 1:05)." : "DESCEND HAND into view."); 
-                    nextHint = "S3: Nate - Inclusion"; 
-                }
-                else if (songTime < 105) { 
-                    nextEng = "Jillian"; 
-                    nextCue = "INDEX FINGER: Pilot Altitude."; 
-                    nextHint = "S4: Jillian - Music Stanza"; 
-                }
-                else if (songTime < 120) { 
-                    nextEng = "Zefana"; 
-                    nextCue = "THUMB DOWN: Wither. SWEEP UP: Garden Bloom."; 
-                    nextHint = "S5: Zefana - Garden Bloom"; 
-                }
-                else if (songTime < 174) { 
-                    nextEng = "Onnis"; 
-                    nextCue = `RELEASE signatures (${releasedSigs}/23).`; 
-                    nextHint = "S6: Onnis - Student Legacy"; 
-                }
-                else { 
-                    nextEng = "Director"; 
-                    nextCue = "CLOSE FIST: Merge into Global Legacy."; 
-                    nextHint = "Finale: Unification"; 
+                if (currentSectionIndex >= 0) {
+                    const sec = SECTIONS[currentSectionIndex];
+                    nextEng = sec.engineer;
+                    nextHint = sec.hint;
+                    // Cues that depend on runtime state
+                    if (currentSectionIndex === 0) nextCue = evolutionStarted ? "EVOLVING..." : "PLACE SECOND HAND TO TRIGGER.";
+                    else if (currentSectionIndex === 1) nextCue = "PEACE SIGN: Blast Monsters.";
+                    else if (currentSectionIndex === 2) nextCue = nateIsGold ? "RELEASED!" : (nateHasDescended ? "CATCH SNOW in FIST then RELEASE (after 1:05)." : "DESCEND HAND into view.");
+                    else if (currentSectionIndex === 3) nextCue = "INDEX FINGER: Pilot Altitude.";
+                    else if (currentSectionIndex === 4) nextCue = zefanaState === 'GROWING' ? 'Garden growing...' : zefanaState === 'ALIVE' ? 'PEACE SIGN: Wither. SPREAD: Wind.' : 'The sun is rising...';
+                    else if (currentSectionIndex === 5) {
+                        if      (onnisAppState === 'ANIMATING') nextCue = '';
+                        else if (onnisAppState === 'DRAWING')   nextCue = 'DRAW A LINE →';
+                        else if (onnisAppState === 'POINTING')  nextCue = 'HOLD STILL...';
+                        else nextCue = `POINT AT SCREEN (auto ${Math.max(0, Math.ceil(ONNIS_AUTO_TRIGGER - onnisIdleTimer))}s)`;
+                    }
+                    else if (currentSectionIndex === 6) nextCue = "CLOSE FIST: Merge into Global Legacy.";
                 }
 
                 const eng = document.getElementById('active-engineer');
@@ -808,7 +1601,18 @@
         animate();
         
         function getHandPos(h) { return new THREE.Vector3((0.5 - h[9].x) * 11, (0.5 - h[9].y) * 7 + 1, 0); }
-        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+        // Initialize trail canvas size
+        const trailCanvasEl = document.getElementById('trail-canvas');
+        trailCanvasEl.width  = window.innerWidth;
+        trailCanvasEl.height = window.innerHeight;
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            trailCanvasEl.width  = window.innerWidth;
+            trailCanvasEl.height = window.innerHeight;
+        });
     </script>
 </body>
 </html>
